@@ -1,0 +1,2780 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Sistema de Pañol — Limpieza UNSL</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+<!-- ================================================================
+  FIREBASE SDK — ESM via CDN
+================================================================ -->
+<script type="module">
+import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {
+  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
+  createUserWithEmailAndPassword
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc,
+  collection, getDocs, query, where, orderBy, limit, Timestamp
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ================================================================
+// CONFIGURACIÓN FIREBASE — reemplazá con tu proyecto de limpieza
+// ================================================================
+const firebaseConfig = {
+  apiKey: "AIzaSyB51rdhSFbISDMLi7087sJci8BgyAvXmmA",
+  authDomain: "inventario-limpieza-unsl.firebaseapp.com",
+  projectId: "inventario-limpieza-unsl",
+  storageBucket: "inventario-limpieza-unsl.firebasestorage.app",
+  messagingSenderId: "346518235687",
+  appId: "1:346518235687:web:98b30a3b231126e440bc02",
+  measurementId: "G-HMY5F6E48Y"
+};
+
+const app  = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db   = getFirestore(app);
+
+// ================================================================
+// HELPERS FIRESTORE
+// ================================================================
+const ts    = () => Timestamp.now();
+const withId = s => ({ id: s.id, ...s.data() });
+
+async function getAll(col) {
+  const snap = await getDocs(collection(db, col));
+  return snap.docs.map(withId);
+}
+async function getOne(col, id) {
+  const snap = await getDoc(doc(db, col, id));
+  return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+}
+async function addOne(col, data) {
+  const ref = await addDoc(collection(db, col), { ...data, createdAt: ts(), updatedAt: ts() });
+  return ref.id;
+}
+async function setOne(col, id, data) {
+  await setDoc(doc(db, col, id), { ...data, updatedAt: ts() }, { merge: true });
+}
+async function updateOne(col, id, data) {
+  await updateDoc(doc(db, col, id), { ...data, updatedAt: ts() });
+}
+async function deleteOne(col, id) {
+  await deleteDoc(doc(db, col, id));
+}
+
+// ================================================================
+// HELPERS DE CONVERSIÓN
+// ================================================================
+const toDate = v => {
+  if (!v) return null;
+  if (typeof v?.toDate === 'function') return v.toDate();
+  if (v instanceof Date) return v;
+  const d = new Date(v);
+  return isNaN(d) ? null : d;
+};
+const toYmd = v => { const d = toDate(v); return d ? d.toISOString().slice(0,10) : ''; };
+const toIso = v => { const d = toDate(v); return d ? d.toISOString() : ''; };
+const normBool = (v, def=true) => {
+  if (v === undefined || v === null || v === '') return def;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') return ['true','1','si','sí','activo'].includes(v.toLowerCase());
+  return !!v;
+};
+const pick = (obj, ...keys) => {
+  for (const k of keys) if (obj && obj[k] !== undefined && obj[k] !== null) return obj[k];
+  return undefined;
+};
+
+// ================================================================
+// MAPPERS
+// ================================================================
+function mapCategory(r) {
+  return {
+    id:          r.id,
+    nombre:      pick(r,'nombre','Nombre') || '',
+    descripcion: pick(r,'descripcion','Descripción') || '',
+    icono:       pick(r,'icono','Ícono') || '🧹',
+    activo:      normBool(pick(r,'activo','Activo'), true)
+  };
+}
+
+function mapStaff(r) {
+  const nombre   = pick(r,'nombre','Nombre') || '';
+  const apellido = pick(r,'apellido','Apellido') || '';
+  return {
+    id:             r.id,
+    nombre,
+    apellido,
+    nombreCompleto: pick(r,'nombreCompleto') || [nombre, apellido].filter(Boolean).join(' '),
+    cargo:          pick(r,'cargo','Cargo') || '',
+    sector:         pick(r,'sector','Sector') || '',
+    telefono:       pick(r,'telefono','Teléfono') || '',
+    email:          pick(r,'email','Email') || '',
+    activo:         normBool(pick(r,'activo','Activo'), true)
+  };
+}
+
+function mapSupplier(r) {
+  return {
+    id:       r.id,
+    nombre:   pick(r,'nombre','Nombre') || '',
+    cuit:     pick(r,'cuit','CUIT') || '',
+    contacto: pick(r,'contacto','Contacto') || '',
+    telefono: pick(r,'telefono','Teléfono') || '',
+    email:    pick(r,'email','Email') || '',
+    activo:   normBool(pick(r,'activo','Activo'), true)
+  };
+}
+
+function mapItem(r) {
+  const tipo  = pick(r,'tipo','Tipo') || 'consumible';
+  const stock = Number(pick(r,'stockActual','stock','Stock actual','Stock') ?? 0);
+  const catId = pick(r,'categoriaId') || '';
+  const catNm = pick(r,'categoriaNombre','categoria','Categoría') || '';
+  return {
+    id:              r.id,
+    nombre:          pick(r,'nombre','Nombre') || '',
+    descripcion:     pick(r,'descripcion','Descripción') || '',
+    tipo,
+    categoriaId:     catId,
+    categoria:       catNm,
+    unidad:          pick(r,'unidad','Unidad') || 'unidad',
+    ubicacion:       pick(r,'ubicacion','Ubicación') || '',
+    stock,
+    stockActual:     stock,
+    stockMinimo:     Number(pick(r,'stockMinimo','stockMin','Stock mínimo') ?? 0),
+    stockMaximo:     Number(pick(r,'stockMaximo','stockMax','Stock máximo') ?? 0),
+    estado:          pick(r,'estado','Estado') || (tipo === 'reutilizable' ? 'disponible' : ''),
+    nroPatrimonial:  pick(r,'nroPatrimonial','Nro Patrimonial') || '',
+    nroSerie:        pick(r,'nroSerie','Nro Serie') || '',
+    fechaVencimiento:toYmd(pick(r,'fechaVencimiento','Fecha Vencimiento')),
+    observaciones:   pick(r,'observaciones','Observaciones') || '',
+    activo:          normBool(pick(r,'activo','Activo'), true)
+  };
+}
+
+function mapMovement(r) {
+  return {
+    id:             r.id,
+    fecha:          toIso(pick(r,'createdAt','fecha')) || new Date().toISOString(),
+    tipo:           pick(r,'tipo','Tipo') || '',
+    articuloId:     pick(r,'itemId','articuloId') || '',
+    articuloNombre: pick(r,'itemNombre','articuloNombre','articulo') || '',
+    categoria:      pick(r,'categoriaNombre','categoria') || '',
+    destinatario:   pick(r,'destinatarioNombre','destinatario') || '',
+    cantidad:       Number(pick(r,'cantidad') ?? 0),
+    proveedor:      pick(r,'proveedorNombre','proveedor') || '',
+    usuario:        pick(r,'usuarioNombre','usuarioUsername','usuario') || '',
+    observaciones:  pick(r,'observaciones','detalle','proposito') || ''
+  };
+}
+
+function mapLoan(r) {
+  const fi = toDate(pick(r,'fechaPrestamo','fechaInicio','createdAt')) || new Date();
+  const fe = toDate(pick(r,'fechaDevolucionEsperada'));
+  const fr = toDate(pick(r,'fechaDevolucionReal'));
+  const vencido = !fr && fe ? fe < new Date() : false;
+  const diasTranscurridos = Math.max(0, Math.floor((Date.now() - fi.getTime()) / 86400000));
+  return {
+    id:                      r.id,
+    articuloId:              pick(r,'itemId','articuloId') || '',
+    articuloNombre:          pick(r,'itemNombre','articuloNombre','articulo') || '',
+    destinatario:            pick(r,'destinatarioNombre','destinatario') || '',
+    fechaInicio:             fi.toISOString(),
+    fechaDevolucionEsperada: toYmd(fe),
+    fechaDevolucionReal:     toYmd(fr),
+    estado:                  pick(r,'estado') || (fr ? 'devuelto' : 'activo'),
+    vencido,
+    diasTranscurridos,
+    proposito:               pick(r,'proposito') || '',
+    observaciones:           pick(r,'observaciones') || ''
+  };
+}
+
+function mapAlert(r) {
+  return {
+    id:      r.id,
+    tipo:    pick(r,'tipo') || 'info',
+    nombre:  pick(r,'itemNombre','nombre','titulo') || '',
+    detalle: pick(r,'detalle','mensaje') || '',
+    fecha:   toIso(pick(r,'createdAt','fecha')) || new Date().toISOString(),
+    leida:   normBool(pick(r,'leida'), false),
+    nivel:   pick(r,'nivel') || ''
+  };
+}
+
+function mapUser(r) {
+  const email = pick(r,'email','Email') || '';
+  return {
+    id:       r.id,
+    uid:      r.id,
+    username: pick(r,'username') || (email ? email.split('@')[0] : r.id),
+    nombre:   pick(r,'nombre','Nombre') || '',
+    rol:      pick(r,'rol','Rol') || 'consulta',
+    email,
+    activo:   normBool(pick(r,'activo','Activo'), true)
+  };
+}
+
+function mapAudit(r) {
+  return {
+    id:      r.id,
+    fecha:   toIso(pick(r,'createdAt','fecha')) || new Date().toISOString(),
+    accion:  pick(r,'accion') || '',
+    detalle: typeof pick(r,'detalle') === 'string' ? pick(r,'detalle') : JSON.stringify(pick(r,'detalle') || {}),
+    usuario: pick(r,'usuarioNombre','usuarioUsername','usuario') || ''
+  };
+}
+
+// ================================================================
+// RESOLUCIÓN DE CATEGORÍAS
+// ================================================================
+function buildCategoryResolver(categories) {
+  const byId   = new Map();
+  const byName = new Map();
+  categories.forEach(c => {
+    const m = mapCategory(c);
+    if (m.id)     byId.set(m.id, m.nombre);
+    if (c.legacyId) byId.set(c.legacyId, m.nombre);
+    if (m.nombre) byName.set(m.nombre.trim().toLowerCase(), m.nombre);
+  });
+  return function resolve(item) {
+    const byIdResult = byId.get(item.categoriaId);
+    if (byIdResult) return byIdResult;
+    const rawName = (item.categoria || '').trim();
+    const byNmResult = byName.get(rawName.toLowerCase());
+    if (byNmResult) return byNmResult;
+    return rawName || 'Sin categoría';
+  };
+}
+
+// ================================================================
+// AUDITORÍA
+// ================================================================
+async function audit(accion, detalle = '') {
+  try {
+    if (!window.currentUser) return;
+    await addOne('audit_logs', {
+      accion,
+      detalle,
+      usuarioUid:      window.currentUser.uid || '',
+      usuarioUsername: window.currentUser.username || '',
+      usuarioNombre:   window.currentUser.nombre || ''
+    });
+  } catch (e) { console.warn('audit fail', e); }
+}
+
+// ================================================================
+// ALERTAS AUTOMÁTICAS
+// ================================================================
+async function createAlertIfNeeded(itemId, itemNombre, tipo, detalle) {
+  const hoy = new Date().toDateString();
+  const rows = (await getAll('alerts')).map(mapAlert);
+  const yaExiste = rows.some(a =>
+    !a.leida &&
+    a.nombre === itemNombre &&
+    a.tipo === tipo &&
+    new Date(a.fecha).toDateString() === hoy
+  );
+  if (yaExiste) return;
+  await addOne('alerts', { tipo, itemId, itemNombre, detalle, leida: false });
+}
+
+// ================================================================
+// LOGIN FIREBASE
+// ================================================================
+window.doFirebaseLogin = async function(email, password) {
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+  const snap = await getDoc(doc(db, 'users', cred.user.uid));
+  if (!snap.exists()) throw new Error('Usuario no encontrado en la base de datos.');
+  const userData = mapUser({ id: cred.user.uid, ...snap.data() });
+  if (!userData.activo) throw new Error('Esta cuenta está inactiva.');
+  window.currentUser = userData;
+  return userData;
+};
+
+window.doFirebaseLogout = async function() {
+  await signOut(auth);
+  window.currentUser = null;
+};
+
+// ================================================================
+// CREAR USUARIO SECUNDARIO
+// ================================================================
+async function createFirebaseUser(email, password) {
+  const secondary     = initializeApp(firebaseConfig, 'secondary-' + Date.now());
+  const secondaryAuth = getAuth(secondary);
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, email, password);
+    return cred.user.uid;
+  } finally {
+    await deleteApp(secondary);
+  }
+}
+
+// ================================================================
+// OPERACIONES DE DATOS — DB
+// ================================================================
+window.DB = {
+
+  // ── ARTÍCULOS ─────────────────────────────────────────────────
+  async getItems(filtros = {}) {
+    const [itemDocs, catDocs] = await Promise.all([getAll('items'), getAll('categories')]);
+    const resolve = buildCategoryResolver(catDocs);
+    let items = itemDocs.map(r => {
+      const m = mapItem(r);
+      m.categoria = resolve(m);
+      return m;
+    });
+    items = items.filter(x => x.activo !== false);
+    if (filtros.tipo)      items = items.filter(x => x.tipo === filtros.tipo);
+    if (filtros.categoria) items = items.filter(x => x.categoria === filtros.categoria);
+    if (filtros.estado)    items = items.filter(x => x.estado === filtros.estado);
+    if (filtros.buscar) {
+      const q = filtros.buscar.toLowerCase();
+      items = items.filter(x =>
+        x.nombre.toLowerCase().includes(q) ||
+        x.descripcion.toLowerCase().includes(q) ||
+        x.nroPatrimonial.toLowerCase().includes(q)
+      );
+    }
+    return items.sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
+  },
+
+  async saveItem(data) {
+    const isEdit = !!data.id;
+    const payload = {
+      nombre:          data.nombre || '',
+      descripcion:     data.descripcion || '',
+      tipo:            data.tipo || 'consumible',
+      categoriaId:     data.categoriaId    || '',
+      categoriaNombre: data.categoriaNombre || data.categoria || '',
+      categoria:       data.categoriaNombre || data.categoria || '',
+      unidad:          data.unidad || 'unidad',
+      ubicacion:       data.ubicacion || '',
+      nroPatrimonial:  data.nroPatrimonial || '',
+      nroSerie:        data.nroSerie || '',
+      fechaVencimiento:data.fechaVencimiento || null,
+      observaciones:   data.observaciones || '',
+      activo:          true
+    };
+    if (data.tipo === 'consumible') {
+      payload.stockMinimo = Number(data.stockMinimo ?? 0);
+      payload.stockMaximo = Number(data.stockMaximo ?? 0);
+      if (!isEdit) payload.stockActual = Number(data.stockInicial ?? 0);
+    } else {
+      payload.estado = isEdit ? data.estado : (data.estado || 'disponible');
+    }
+    if (isEdit) {
+      if (data.tipo === 'consumible') delete payload.stockActual;
+      await updateOne('items', data.id, payload);
+      await audit('EDIT_ARTICULO', data.nombre);
+      return { id: data.id };
+    } else {
+      const id = await addOne('items', payload);
+      await audit('NEW_ARTICULO', data.nombre);
+      if (data.tipo === 'consumible' && Number(data.stockInicial) > 0) {
+        await DB.saveMovimiento({
+          tipo: 'ingreso',
+          articuloId: id,
+          articuloNombre: data.nombre,
+          categoria: data.categoria,
+          destinatario: 'Carga inicial',
+          cantidad: Number(data.stockInicial),
+          observaciones: 'Stock inicial'
+        });
+      }
+      return { id };
+    }
+  },
+
+  async softDeleteItem(id, nombre) {
+    await updateOne('items', id, { activo: false });
+    await audit('DELETE_ARTICULO_SOFT', nombre || id);
+  },
+
+  // ── MOVIMIENTOS ───────────────────────────────────────────────
+  async getMovimientos(filtros = {}) {
+    const docs = await getAll('movements');
+    let movs = docs.map(mapMovement).sort((a,b) => new Date(b.fecha) - new Date(a.fecha));
+    if (filtros.tipo)         movs = movs.filter(m => m.tipo === filtros.tipo);
+    if (filtros.articuloId)   movs = movs.filter(m => m.articuloId === filtros.articuloId);
+    if (filtros.destinatario) movs = movs.filter(m => m.destinatario.toLowerCase().includes(filtros.destinatario.toLowerCase()));
+    if (filtros.desde)        movs = movs.filter(m => new Date(m.fecha) >= new Date(filtros.desde));
+    if (filtros.hasta)        movs = movs.filter(m => new Date(m.fecha) <= new Date(filtros.hasta + 'T23:59:59'));
+    if (filtros.limite)       movs = movs.slice(0, filtros.limite);
+    return movs;
+  },
+
+  async _addMovement(payload) {
+    await addOne('movements', {
+      tipo:              payload.tipo,
+      itemId:            payload.articuloId || '',
+      itemNombre:        payload.articuloNombre || '',
+      categoriaNombre:   payload.categoria || '',
+      destinatarioNombre:payload.destinatario || '',
+      cantidad:          Number(payload.cantidad ?? 1),
+      proveedorNombre:   payload.proveedor || '',
+      usuarioNombre:     window.currentUser?.nombre || '',
+      usuarioUsername:   window.currentUser?.username || '',
+      observaciones:     payload.observaciones || ''
+    });
+  },
+
+  async saveMovimiento(data) {
+    const itemDoc = await getOne('items', data.articuloId);
+    if (!itemDoc) return { error: 'Artículo no encontrado' };
+    const item = mapItem(itemDoc);
+    const tipo  = data.tipo;
+    const cant  = Number(data.cantidad ?? 1);
+
+    if (item.tipo === 'consumible') {
+      let nuevoStock = item.stock;
+      if (tipo === 'ingreso')  nuevoStock += cant;
+      if (tipo === 'entrega')  nuevoStock -= cant;
+      if (nuevoStock < 0) return { error: `Stock insuficiente. Disponible: ${item.stock}` };
+      await updateOne('items', item.id, { stockActual: nuevoStock });
+      if (tipo === 'entrega') {
+        if (nuevoStock === 0)
+          await createAlertIfNeeded(item.id, item.nombre, 'stock_cero', 'Stock agotado');
+        else if (nuevoStock <= item.stockMinimo)
+          await createAlertIfNeeded(item.id, item.nombre, 'stock_minimo', `Stock: ${nuevoStock} / Mínimo: ${item.stockMinimo}`);
+      }
+    } else {
+      if (tipo === 'prestamo') {
+        if (item.estado !== 'disponible') return { error: `No disponible. Estado actual: ${item.estado}` };
+        await updateOne('items', item.id, { estado: 'prestado' });
+        const fechaDev = data.fechaDevolucionEsperada ? Timestamp.fromDate(new Date(data.fechaDevolucionEsperada)) : null;
+        await addOne('loans', {
+          itemId:                  item.id,
+          itemNombre:              item.nombre,
+          destinatarioNombre:      data.destinatario || '',
+          fechaPrestamo:           ts(),
+          fechaDevolucionEsperada: fechaDev,
+          proposito:               data.proposito || '',
+          observaciones:           data.observaciones || '',
+          estado:                  'activo'
+        });
+      }
+    }
+    await DB._addMovement({ ...data, articuloNombre: item.nombre, categoria: item.categoria });
+    await audit('MOVIMIENTO_' + tipo.toUpperCase(), item.nombre);
+    return { ok: true };
+  },
+
+  // ── PRÉSTAMOS ─────────────────────────────────────────────────
+  async getPrestamosActivos() {
+    const docs = await getAll('loans');
+    return docs
+      .map(mapLoan)
+      .filter(l => l.estado === 'activo')
+      .sort((a,b) => new Date(b.fechaInicio) - new Date(a.fechaInicio));
+  },
+
+  async registrarDevolucion(data) {
+    const loanDoc = await getOne('loans', data.prestamoId);
+    if (!loanDoc) return { error: 'Préstamo no encontrado' };
+    const loan = mapLoan(loanDoc);
+    const nuevoEstadoItem = data.novedad ? (data.estadoHerramienta || 'en_reparacion') : 'disponible';
+    await updateOne('loans', data.prestamoId, {
+      estado:              'devuelto',
+      fechaDevolucionReal: ts(),
+      observaciones:       data.observaciones || ''
+    });
+    await updateOne('items', loan.articuloId, { estado: nuevoEstadoItem });
+    await DB._addMovement({
+      tipo:          'devolucion',
+      articuloId:    loan.articuloId,
+      articuloNombre:loan.articuloNombre,
+      destinatario:  loan.destinatario,
+      cantidad:      1,
+      observaciones: data.observaciones || ''
+    });
+    await audit('DEVOLUCION', loan.articuloNombre);
+    return { ok: true };
+  },
+
+  async cambiarEstado(articuloId, nuevoEstado, observaciones) {
+    if (!observaciones?.trim()) return { error: 'Observación obligatoria' };
+    await updateOne('items', articuloId, { estado: nuevoEstado, observaciones });
+    const itemDoc = await getOne('items', articuloId);
+    const item = itemDoc ? mapItem(itemDoc) : { nombre: articuloId };
+    await DB._addMovement({
+      tipo:          'cambio_estado',
+      articuloId,
+      articuloNombre:item.nombre,
+      cantidad:      1,
+      observaciones: `→ ${nuevoEstado}: ${observaciones}`
+    });
+    await audit('CAMBIO_ESTADO', `${item.nombre} -> ${nuevoEstado}`);
+    return { ok: true };
+  },
+
+  // ── CATEGORÍAS ────────────────────────────────────────────────
+  async getCategorias(soloActivas = true) {
+    const docs = await getAll('categories');
+    let cats   = docs.map(mapCategory);
+    if (soloActivas) cats = cats.filter(c => c.activo);
+    return cats.sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
+  },
+
+  async saveCategoria(data) {
+    const payload = {
+      nombre:      data.nombre || '',
+      descripcion: data.descripcion || '',
+      icono:       data.icono || '🧹',
+      activo:      data.activo !== undefined ? !!data.activo : true
+    };
+    if (data.id) { await updateOne('categories', data.id, payload); await audit('EDIT_CAT', data.nombre); }
+    else { await addOne('categories', payload); await audit('NEW_CAT', data.nombre); }
+  },
+
+  async deleteCategoria(id, nombre) {
+    const allItemDocs = await getAll('items');
+    const allItems    = allItemDocs.map(mapItem);
+    const inUse = allItems.filter(i =>
+      i.categoriaId === id ||
+      (i.categoria || '').toLowerCase() === (nombre || '').toLowerCase()
+    );
+    if (inUse.length) return { error: `No se puede eliminar: ${inUse.length} artículo(s) la usan` };
+    await deleteOne('categories', id);
+    await audit('DELETE_CAT', nombre);
+    return { ok: true };
+  },
+
+  // ── PERSONAL ──────────────────────────────────────────────────
+  async getPersonal(soloActivos = true) {
+    const docs  = await getAll('staff');
+    let staff   = docs.map(mapStaff);
+    if (soloActivos) staff = staff.filter(s => s.activo);
+    return staff.sort((a,b) => a.nombreCompleto.localeCompare(b.nombreCompleto, 'es'));
+  },
+
+  async savePersonal(data) {
+    const payload = {
+      nombre:         data.nombre || '',
+      apellido:       data.apellido || '',
+      nombreCompleto: [data.nombre||'', data.apellido||''].filter(Boolean).join(' '),
+      cargo:          data.cargo || '',
+      sector:         data.sector || '',
+      telefono:       data.telefono || '',
+      email:          data.email || '',
+      activo:         data.activo !== undefined ? !!data.activo : true
+    };
+    if (data.id) { await updateOne('staff', data.id, payload); await audit('EDIT_PERSONAL', payload.nombreCompleto); }
+    else { await addOne('staff', payload); await audit('NEW_PERSONAL', payload.nombreCompleto); }
+  },
+
+  async deletePersonal(id, nombre) {
+    await deleteOne('staff', id);
+    await audit('DELETE_PERSONAL', nombre);
+  },
+
+  // ── PROVEEDORES ───────────────────────────────────────────────
+  async getProveedores(soloActivos = true) {
+    const docs = await getAll('suppliers');
+    let provs  = docs.map(mapSupplier);
+    if (soloActivos) provs = provs.filter(p => p.activo);
+    return provs.sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
+  },
+
+  async saveProveedor(data) {
+    const payload = {
+      nombre:   data.nombre || '',
+      cuit:     data.cuit || '',
+      contacto: data.contacto || '',
+      telefono: data.telefono || '',
+      email:    data.email || '',
+      activo:   data.activo !== undefined ? !!data.activo : true
+    };
+    if (data.id) { await updateOne('suppliers', data.id, payload); await audit('EDIT_PROV', data.nombre); }
+    else { await addOne('suppliers', payload); await audit('NEW_PROV', data.nombre); }
+  },
+
+  async deleteProveedor(id, nombre) {
+    await deleteOne('suppliers', id);
+    await audit('DELETE_PROV', nombre);
+  },
+
+  // ── ALERTAS ───────────────────────────────────────────────────
+  async getAlertas(soloNoLeidas = false) {
+    const docs  = await getAll('alerts');
+    let alerts  = docs.map(mapAlert).sort((a,b) => new Date(b.fecha) - new Date(a.fecha));
+    if (soloNoLeidas) alerts = alerts.filter(a => !a.leida);
+    return alerts;
+  },
+
+  async marcarAlertaLeida(id, todas = false) {
+    if (todas) {
+      const docs = await getAll('alerts');
+      const pen  = docs.filter(d => !normBool(d.leida, false));
+      await Promise.all(pen.map(d => updateOne('alerts', d.id, { leida: true })));
+    } else {
+      await updateOne('alerts', id, { leida: true });
+    }
+  },
+
+  // ── USUARIOS ──────────────────────────────────────────────────
+  async getUsuarios() {
+    const docs = await getAll('users');
+    return docs.map(mapUser).sort((a,b) => a.nombre.localeCompare(b.nombre, 'es'));
+  },
+
+  async saveUsuario(data) {
+    if (!data.email) return { error: 'El email es obligatorio' };
+    if (data.id) {
+      await updateOne('users', data.id, {
+        username: data.username || data.email.split('@')[0],
+        nombre:   data.nombre || '',
+        rol:      data.rol || 'consulta',
+        email:    data.email,
+        activo:   data.activo !== undefined ? !!data.activo : true
+      });
+      await audit('EDIT_USUARIO', data.email);
+      return { ok: true, message: 'Usuario actualizado' };
+    }
+    if (!data.password) return { error: 'Contraseña requerida para nuevo usuario' };
+    const uid = await createFirebaseUser(data.email, data.password);
+    await setOne('users', uid, {
+      username: data.username || data.email.split('@')[0],
+      nombre:   data.nombre || '',
+      rol:      data.rol || 'consulta',
+      email:    data.email,
+      activo:   true
+    });
+    await audit('NEW_USUARIO', data.email);
+    return { ok: true, message: 'Usuario creado' };
+  },
+
+  // ── CONFIGURACIÓN ─────────────────────────────────────────────
+  async getConfig() {
+    const snap = await getDoc(doc(db, 'settings', 'general'));
+    if (!snap.exists()) return { nombreSistema:'Sistema de Pañol — Limpieza', institucion:'UNSL', emailAlertas:'', diasVencimiento:7, diasPrestamo:3 };
+    const d = snap.data();
+    return {
+      nombreSistema:  d.nombreSistema || 'Sistema de Pañol — Limpieza',
+      institucion:    d.nombreInstitucion || d.institucion || 'UNSL',
+      emailAlertas:   d.emailAlertas || '',
+      diasVencimiento:Number(d.diasAvisoVencimiento ?? d.diasVencimiento ?? 7),
+      diasPrestamo:   Number(d.diasPrestamoDefault   ?? d.diasPrestamo   ?? 3)
+    };
+  },
+
+  async saveConfig(data) {
+    await setOne('settings', 'general', {
+      nombreSistema:       data.nombreSistema || '',
+      nombreInstitucion:   data.institucion || '',
+      emailAlertas:        data.emailAlertas || '',
+      diasAvisoVencimiento:Number(data.diasVencimiento ?? 7),
+      diasPrestamoDefault: Number(data.diasPrestamo ?? 3)
+    });
+    await audit('SAVE_CONFIG', 'Configuración general');
+  },
+
+  // ── AUDITORÍA ─────────────────────────────────────────────────
+  async getAuditoria() {
+    const docs = await getAll('audit_logs');
+    return docs.map(mapAudit).sort((a,b) => new Date(b.fecha) - new Date(a.fecha)).slice(0, 200);
+  },
+
+  // ── DASHBOARD ─────────────────────────────────────────────────
+  async getDashboard() {
+    const [items, loans, movDocs, alertDocs] = await Promise.all([
+      DB.getItems(),
+      DB.getPrestamosActivos(),
+      DB.getMovimientos({ limite: 10 }),
+      DB.getAlertas(true)
+    ]);
+    const crit  = items.filter(i => i.tipo === 'consumible' && i.stock <= i.stockMinimo).length;
+    const venc  = loans.filter(l => l.vencido).length;
+    const movCat = {};
+    const hoy   = new Date();
+    const inicioMes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
+    const allMovs = await DB.getMovimientos({});
+    allMovs.filter(m => new Date(m.fecha) >= inicioMes).forEach(m => {
+      const cat = m.categoria || 'Sin categoría';
+      movCat[cat] = (movCat[cat] || 0) + 1;
+    });
+    // Artículos próximos a vencer (30 días)
+    const hoy30 = new Date(); hoy30.setDate(hoy30.getDate() + 30);
+    const proxVencimiento = items.filter(i => {
+      if (!i.fechaVencimiento) return false;
+      const fv = new Date(i.fechaVencimiento);
+      return fv >= new Date() && fv <= hoy30;
+    }).length;
+    return {
+      kpis: {
+        totalArticulos:     items.length,
+        stockCritico:       crit,
+        equiposPrestados:   loans.length,
+        equiposVencidos:    venc,
+        alertasPendientes:  alertDocs.length,
+        proximosVencer:     proxVencimiento
+      },
+      ultimosMovimientos:       movDocs,
+      movimientosPorCategoria:  movCat
+    };
+  },
+
+  // ── REPORTES ──────────────────────────────────────────────────
+  async getReporte(tipo, params = {}) {
+    const [items, loans, movs] = await Promise.all([
+      DB.getItems(),
+      DB.getAll_loans(),
+      DB.getMovimientos(params)
+    ]);
+
+    switch (tipo) {
+      case 'stock_categoria': {
+        const grp = {};
+        items.forEach(i => {
+          const cat = i.categoria || 'Sin categoría';
+          if (!grp[cat]) grp[cat] = { consumibles:0, equipos:0, stockTotal:0 };
+          if (i.tipo === 'consumible') { grp[cat].consumibles++; grp[cat].stockTotal += i.stock; }
+          else grp[cat].equipos++;
+        });
+        return { headers:['Categoría','Insumos','Equipos','Stock Total'],
+          datos: Object.entries(grp).map(([categoria,v]) => ({ categoria, consumibles:v.consumibles, equipos:v.equipos, stockTotal:v.stockTotal })) };
+      }
+      case 'stock_critico': {
+        const datos = items
+          .filter(i => i.tipo === 'consumible' && i.stock <= i.stockMinimo)
+          .map(i => ({ nombre:i.nombre, categoria:i.categoria, stock:i.stock, minimo:i.stockMinimo, estado:i.stock===0?'AGOTADO':'CRÍTICO' }));
+        return { headers:['Nombre','Categoría','Stock','Mínimo','Estado'], datos };
+      }
+      case 'proximos_vencer': {
+        const hoy90 = new Date(); hoy90.setDate(hoy90.getDate() + 90);
+        const datos = items
+          .filter(i => i.fechaVencimiento && new Date(i.fechaVencimiento) <= hoy90)
+          .sort((a,b) => new Date(a.fechaVencimiento) - new Date(b.fechaVencimiento))
+          .map(i => ({ nombre:i.nombre, categoria:i.categoria, vencimiento:i.fechaVencimiento, stock:i.stock, ubicacion:i.ubicacion }));
+        return { headers:['Nombre','Categoría','Vencimiento','Stock','Ubicación'], datos };
+      }
+      case 'equipos_prestados': {
+        const datos = loans
+          .filter(l => l.estado === 'activo')
+          .map(l => ({ equipo:l.articuloNombre, operario:l.destinatario, desde:toYmd(new Date(l.fechaInicio)), devolucionEsperada:l.fechaDevolucionEsperada, dias:l.diasTranscurridos, vencido:l.vencido?'SÍ':'No' }));
+        return { headers:['Equipo','Operario','Desde','Dev.Esperada','Días','Vencido'], datos };
+      }
+      case 'movimientos_periodo': {
+        let f = movs;
+        if (params.desde) f = f.filter(m => new Date(m.fecha) >= new Date(params.desde));
+        if (params.hasta) f = f.filter(m => new Date(m.fecha) <= new Date(params.hasta+'T23:59:59'));
+        const datos = f.map(m => ({ fecha:toYmd(new Date(m.fecha)), tipo:m.tipo, articulo:m.articuloNombre, categoria:m.categoria, destinatario:m.destinatario, cantidad:m.cantidad, usuario:m.usuario }));
+        return { headers:['Fecha','Tipo','Artículo','Categoría','Destinatario','Cantidad','Usuario'], datos };
+      }
+      case 'top_articulos': {
+        const grp = {};
+        movs.filter(m => m.tipo==='entrega'||m.tipo==='prestamo').forEach(m => { grp[m.articuloNombre] = (grp[m.articuloNombre]||0)+1; });
+        const datos = Object.entries(grp).sort((a,b)=>b[1]-a[1]).slice(0,20).map(([articulo,total]) => ({ articulo, total }));
+        return { headers:['Artículo','Total Movimientos'], datos };
+      }
+      case 'sin_movimiento': {
+        const cutoff = Date.now() - 60*86400000;
+        const used   = new Set(movs.filter(m => new Date(m.fecha).getTime()>=cutoff).map(m => m.articuloId));
+        const datos  = items.filter(i => !used.has(i.id)).map(i => ({ articulo:i.nombre, categoria:i.categoria, tipo:i.tipo, ubicacion:i.ubicacion }));
+        return { headers:['Artículo','Categoría','Tipo','Ubicación'], datos };
+      }
+      case 'consumo_operario': {
+        const grp = {};
+        movs.filter(m=>m.tipo==='entrega').forEach(m => { const d=m.destinatario||'Desconocido'; grp[d]=(grp[d]||0)+m.cantidad; });
+        const datos = Object.entries(grp).sort((a,b)=>b[1]-a[1]).map(([operario,total]) => ({ operario, total }));
+        return { headers:['Operario','Total Insumos Retirados'], datos };
+      }
+      default:
+        return { headers:[], datos:[] };
+    }
+  },
+
+  async getAll_loans() {
+    return (await getAll('loans')).map(mapLoan);
+  }
+};
+
+window.DB = window.DB;
+window.firebaseReady = true;
+</script>
+
+<style>
+/* ================================================================
+   VARIABLES Y RESET — Paleta adaptada a Limpieza (verde/aqua)
+================================================================ */
+:root {
+  --navy:#1A3A3A; --navy-dark:#0D2020; --navy-mid:#204040; --navy-light:#2A5555;
+  --gold:#4CAF8C; --gold-light:#6DCFAA; --gold-dark:#339970;
+  --white:#FFFFFF; --bg:#EFF5F3; --bg-card:#FFFFFF; --border:#C8DDD8;
+  --text:#1A3A3A; --text-muted:#5A7A72; --text-light:#8AAAA0;
+  --success:#16A34A; --warning:#D97706; --danger:#DC2626; --info:#0E7490;
+  --sidebar-w:260px; --topbar-h:60px; --radius:10px;
+  --shadow:0 4px 20px rgba(26,58,58,.10); --shadow-lg:0 8px 40px rgba(26,58,58,.16);
+  --transition:all .25s cubic-bezier(.4,0,.2,1);
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{font-size:15px}
+body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased}
+h1,h2,h3,h4{font-family:'Cormorant Garamond',serif;font-weight:700;line-height:1.2}
+button{cursor:pointer;border:none;font-family:'DM Sans',sans-serif}
+input,select,textarea{font-family:'DM Sans',sans-serif}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:99px}
+
+/* ── LOGIN ── */
+#login-screen{min-height:100vh;background:linear-gradient(135deg,var(--navy-dark) 0%,var(--navy) 50%,var(--navy-mid) 100%);display:flex;align-items:center;justify-content:center;padding:20px;position:relative;overflow:hidden}
+#login-screen::before{content:'';position:absolute;top:-40%;left:-20%;width:600px;height:600px;background:radial-gradient(circle,rgba(76,175,140,.08) 0%,transparent 70%);pointer-events:none}
+#login-screen::after{content:'';position:absolute;bottom:-30%;right:-15%;width:500px;height:500px;background:radial-gradient(circle,rgba(76,175,140,.06) 0%,transparent 70%);pointer-events:none}
+.login-card{background:rgba(255,255,255,.04);backdrop-filter:blur(20px);border:1px solid rgba(76,175,140,.2);border-radius:20px;padding:48px 44px;width:100%;max-width:420px;position:relative;z-index:1;animation:fadeUp .6s ease forwards}
+.login-logo{text-align:center;margin-bottom:36px}
+.login-logo-icon{width:70px;height:70px;background:linear-gradient(135deg,var(--gold-dark),var(--gold));border-radius:18px;display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:30px;box-shadow:0 8px 24px rgba(76,175,140,.35)}
+.login-logo h1{color:var(--gold-light);font-size:28px;letter-spacing:1px}
+.login-logo p{color:rgba(255,255,255,.5);font-size:12px;letter-spacing:2px;text-transform:uppercase;margin-top:4px}
+.login-field{margin-bottom:18px}
+.login-field label{display:block;color:rgba(255,255,255,.7);font-size:12px;font-weight:500;letter-spacing:.5px;margin-bottom:7px;text-transform:uppercase}
+.login-field input{width:100%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:12px 16px;color:white;font-size:14px;transition:var(--transition);outline:none}
+.login-field input:focus{border-color:var(--gold);background:rgba(76,175,140,.08)}
+.login-field input::placeholder{color:rgba(255,255,255,.3)}
+.login-btn{width:100%;background:linear-gradient(135deg,var(--gold-dark),var(--gold));color:white;font-size:15px;font-weight:700;letter-spacing:.5px;padding:14px;border-radius:8px;margin-top:8px;transition:var(--transition);box-shadow:0 4px 16px rgba(76,175,140,.3);cursor:pointer;border:none}
+.login-btn:hover{transform:translateY(-1px);box-shadow:0 6px 24px rgba(76,175,140,.45)}
+.login-btn:disabled{opacity:.6;cursor:not-allowed;transform:none}
+.login-error{background:rgba(220,38,38,.15);border:1px solid rgba(220,38,38,.3);border-radius:6px;color:#fca5a5;padding:10px 14px;font-size:13px;margin-bottom:16px;display:none}
+
+/* ── LAYOUT ── */
+#app{display:none;min-height:100vh}
+.sidebar{position:fixed;top:0;left:0;width:var(--sidebar-w);height:100vh;background:var(--navy-dark);display:flex;flex-direction:column;z-index:200;transition:transform .3s ease;overflow-y:auto}
+.sidebar-header{padding:20px 20px 16px;border-bottom:1px solid rgba(255,255,255,.06);flex-shrink:0}
+.sidebar-brand{display:flex;align-items:center;gap:12px}
+.sidebar-brand-icon{width:40px;height:40px;background:linear-gradient(135deg,var(--gold-dark),var(--gold));border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0}
+.sidebar-brand-text h2{color:var(--gold-light);font-size:16px}
+.sidebar-brand-text p{color:var(--text-muted);font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-top:1px}
+.sidebar-user{padding:14px 20px;border-bottom:1px solid rgba(255,255,255,.06);display:flex;align-items:center;gap:10px;flex-shrink:0}
+.sidebar-user-avatar{width:34px;height:34px;background:var(--navy-light);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+.sidebar-user-info p:first-child{color:var(--white);font-size:13px;font-weight:500}
+.sidebar-user-info p:last-child{color:var(--gold-light);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+.sidebar-nav{flex:1;padding:12px 0;overflow-y:auto}
+.nav-section{padding:8px 20px 4px;color:var(--text-light);font-size:10px;text-transform:uppercase;letter-spacing:2px;font-weight:500}
+.nav-item{display:flex;align-items:center;gap:10px;padding:9px 20px;color:rgba(255,255,255,.6);cursor:pointer;transition:var(--transition);position:relative;font-size:13.5px}
+.nav-item:hover{background:rgba(255,255,255,.05);color:rgba(255,255,255,.9)}
+.nav-item.active{background:rgba(76,175,140,.12);color:var(--gold-light);font-weight:600}
+.nav-item.active::before{content:'';position:absolute;left:0;top:0;width:3px;height:100%;background:var(--gold);border-radius:0 2px 2px 0}
+.nav-icon{font-size:16px;width:20px;text-align:center;flex-shrink:0}
+.nav-badge{margin-left:auto;background:var(--danger);color:white;font-size:10px;font-weight:700;padding:2px 6px;border-radius:99px;min-width:18px;text-align:center}
+.sidebar-logout{padding:12px 20px;border-top:1px solid rgba(255,255,255,.06);flex-shrink:0}
+.logout-btn{display:flex;align-items:center;gap:10px;color:rgba(255,255,255,.4);font-size:13px;padding:8px 10px;border-radius:6px;transition:var(--transition);background:transparent;width:100%;border:none;cursor:pointer}
+.logout-btn:hover{color:#fca5a5;background:rgba(220,38,38,.1)}
+.main-content{margin-left:var(--sidebar-w);min-height:100vh;display:flex;flex-direction:column}
+.topbar{height:var(--topbar-h);background:var(--white);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 24px;gap:16px;position:sticky;top:0;z-index:100}
+.topbar-hamburger{display:none;background:none;padding:6px;color:var(--navy);font-size:20px;border-radius:6px;border:none;cursor:pointer}
+.topbar-title{flex:1}
+.topbar-title h2{font-family:'Cormorant Garamond',serif;font-size:20px;color:var(--navy)}
+.topbar-title p{font-size:12px;color:var(--text-muted)}
+.topbar-actions{display:flex;align-items:center;gap:8px}
+.topbar-btn{background:none;border:1px solid var(--border);border-radius:8px;padding:7px 14px;font-size:13px;color:var(--text);display:flex;align-items:center;gap:6px;transition:var(--transition);cursor:pointer}
+.topbar-btn:hover{background:var(--bg);border-color:var(--navy)}
+.topbar-btn.gold{background:var(--gold);color:white;border-color:var(--gold);font-weight:600}
+.topbar-btn.gold:hover{background:var(--gold-light)}
+.page-content{flex:1;padding:24px;overflow-y:auto}
+
+/* ── COMPONENTES ── */
+.card{background:var(--bg-card);border-radius:var(--radius);border:1px solid var(--border);padding:20px;box-shadow:var(--shadow)}
+.card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+.card-title{font-size:16px;font-weight:600;color:var(--navy)}
+.card-subtitle{font-size:12px;color:var(--text-muted);margin-top:2px}
+.kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin-bottom:24px}
+.kpi-card{background:var(--white);border:1px solid var(--border);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow);position:relative;overflow:hidden;transition:var(--transition)}
+.kpi-card:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg)}
+.kpi-card::before{content:'';position:absolute;top:0;left:0;right:0;height:3px;background:var(--gold)}
+.kpi-card.danger::before{background:var(--danger)}
+.kpi-card.warning::before{background:var(--warning)}
+.kpi-card.info::before{background:var(--info)}
+.kpi-card.success::before{background:var(--success)}
+.kpi-icon{width:44px;height:44px;background:var(--bg);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:20px;margin-bottom:14px}
+.kpi-value{font-family:'Cormorant Garamond',serif;font-size:36px;font-weight:700;color:var(--navy);line-height:1}
+.kpi-label{font-size:12px;color:var(--text-muted);margin-top:6px;text-transform:uppercase;letter-spacing:.5px}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.table-wrap{overflow-x:auto;border-radius:var(--radius)}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+thead tr{background:var(--navy)}
+thead th{padding:11px 14px;text-align:left;color:var(--gold-light);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.5px;white-space:nowrap}
+tbody tr{border-bottom:1px solid var(--border);transition:background .15s}
+tbody tr:hover{background:var(--bg)}
+tbody td{padding:10px 14px;color:var(--text);vertical-align:middle}
+.table-empty{text-align:center;padding:40px;color:var(--text-muted)}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:99px;font-size:11px;font-weight:600;letter-spacing:.3px}
+.badge-success{background:#dcfce7;color:#166534}
+.badge-warning{background:#fef3c7;color:#92400e}
+.badge-danger{background:#fee2e2;color:#991b1b}
+.badge-info{background:#cffafe;color:#155e75}
+.badge-gray{background:#f3f4f6;color:#374151}
+.badge-navy{background:rgba(26,58,58,.1);color:var(--navy)}
+.stock-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;font-size:12px;font-weight:600}
+.stock-ok{background:#dcfce7;color:#166534}
+.stock-min{background:#fef3c7;color:#92400e}
+.stock-crit{background:#fee2e2;color:#991b1b}
+.stock-agotado{background:#f3f4f6;color:#374151}
+.stock-dot{width:7px;height:7px;border-radius:50%}
+.stock-ok .stock-dot{background:#22c55e}
+.stock-min .stock-dot{background:#eab308}
+.stock-crit .stock-dot{background:#ef4444;animation:pulse 1.5s infinite}
+.stock-agotado .stock-dot{background:#9ca3af}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.form-grid-3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}
+.form-full{grid-column:1/-1}
+.form-group{display:flex;flex-direction:column;gap:5px}
+.form-group label{font-size:12px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px}
+.form-group label span.req{color:var(--danger);margin-left:2px}
+.form-control{border:1px solid var(--border);border-radius:7px;padding:9px 13px;font-size:14px;color:var(--text);background:var(--white);transition:var(--transition);outline:none;width:100%}
+.form-control:focus{border-color:var(--navy);box-shadow:0 0 0 3px rgba(26,58,58,.08)}
+.form-control:disabled{background:var(--bg);color:var(--text-muted)}
+select.form-control{cursor:pointer}
+textarea.form-control{resize:vertical;min-height:80px}
+.form-hint{font-size:11px;color:var(--text-light);margin-top:2px}
+.otro-field{display:none;flex-direction:column;gap:5px}
+.otro-field.visible{display:flex;animation:slideDown .25s ease}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:9px 18px;border-radius:7px;font-size:13.5px;font-weight:500;transition:var(--transition);border:none;cursor:pointer}
+.btn-primary{background:var(--navy);color:white}
+.btn-primary:hover{background:var(--navy-mid)}
+.btn-gold{background:var(--gold);color:white;font-weight:700}
+.btn-gold:hover{background:var(--gold-light)}
+.btn-outline{background:transparent;color:var(--navy);border:1px solid var(--border)}
+.btn-outline:hover{background:var(--bg)}
+.btn-danger{background:var(--danger);color:white}
+.btn-danger:hover{background:#b91c1c}
+.btn-success{background:var(--success);color:white}
+.btn-success:hover{background:#15803d}
+.btn-sm{padding:5px 11px;font-size:12px}
+.btn-icon{padding:7px;border-radius:6px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.filters-bar{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;align-items:center}
+.filter-input{border:1px solid var(--border);border-radius:7px;padding:8px 13px;font-size:13px;background:white;outline:none;transition:var(--transition)}
+.filter-input:focus{border-color:var(--navy)}
+.filter-input.wide{min-width:220px}
+.modal-overlay{position:fixed;inset:0;background:rgba(8,20,20,.65);backdrop-filter:blur(4px);z-index:1000;display:none;align-items:center;justify-content:center;padding:16px}
+.modal-overlay.open{display:flex}
+.modal{background:var(--white);border-radius:14px;width:100%;max-width:560px;max-height:90vh;overflow-y:auto;box-shadow:var(--shadow-lg);animation:scaleIn .25s ease}
+.modal-lg{max-width:740px}
+.modal-header{padding:22px 24px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:white;z-index:1;border-radius:14px 14px 0 0}
+.modal-header h3{font-size:19px;color:var(--navy)}
+.modal-close{width:32px;height:32px;background:var(--bg);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--text-muted);transition:var(--transition);border:none;cursor:pointer}
+.modal-close:hover{background:#fee2e2;color:var(--danger)}
+.modal-body{padding:22px 24px}
+.modal-footer{padding:16px 24px 22px;border-top:1px solid var(--border);display:flex;gap:10px;justify-content:flex-end}
+.toast-container{position:fixed;bottom:24px;right:24px;z-index:9999;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.toast{background:var(--navy-dark);color:white;padding:12px 18px;border-radius:8px;font-size:13.5px;display:flex;align-items:center;gap:10px;box-shadow:0 4px 20px rgba(0,0,0,.25);pointer-events:all;animation:slideLeft .3s ease;max-width:320px;border-left:4px solid var(--gold)}
+.toast.success{border-color:var(--success)}
+.toast.error{border-color:var(--danger);background:#450a0a}
+.toast.warning{border-color:var(--warning)}
+.spinner{width:20px;height:20px;border:2px solid rgba(255,255,255,.2);border-top-color:white;border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0;display:inline-block}
+.spinner-dark{border-color:rgba(26,58,58,.2);border-top-color:var(--navy)}
+.loading-overlay{display:flex;align-items:center;justify-content:center;padding:60px;gap:12px;color:var(--text-muted)}
+.alert-item{background:white;border:1px solid var(--border);border-radius:8px;padding:14px 16px;display:flex;gap:14px;align-items:flex-start;margin-bottom:8px}
+.alert-item.unread{border-left:3px solid var(--danger)}
+.alert-item.warn-orange{border-left:3px solid var(--warning)}
+.alert-icon{font-size:22px;flex-shrink:0}
+.alert-content{flex:1}
+.alert-title{font-size:14px;font-weight:600;color:var(--navy)}
+.alert-detail{font-size:12px;color:var(--text-muted);margin-top:3px}
+.alert-date{font-size:11px;color:var(--text-light);margin-top:4px}
+.tabs{display:flex;gap:2px;background:var(--bg);border-radius:8px;padding:3px;margin-bottom:20px}
+.tab-btn{flex:1;padding:8px 14px;border-radius:6px;font-size:13px;font-weight:500;color:var(--text-muted);background:transparent;transition:var(--transition);text-align:center;border:none;cursor:pointer}
+.tab-btn.active{background:white;color:var(--navy);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px}
+.quick-card{background:white;border:1px solid var(--border);border-radius:10px;padding:16px 12px;text-align:center;cursor:pointer;transition:var(--transition)}
+.quick-card:hover{border-color:var(--navy);background:var(--bg);transform:translateY(-2px)}
+.quick-card-icon{font-size:24px;margin-bottom:7px}
+.quick-card-label{font-size:11px;font-weight:600;color:var(--navy);line-height:1.3}
+.row-vencido{background:#fff1f1!important}
+.row-vencido:hover{background:#ffe4e4!important}
+/* Artículo próximo a vencer */
+.row-por-vencer{background:#fffbeb!important}
+.row-por-vencer:hover{background:#fef3c7!important}
+
+/* ── ARTICLE SEARCH WIDGET ── */
+.art-search-wrap{position:relative;display:flex;flex-direction:column;gap:6px}
+.art-search-input{border:1px solid var(--border);border-radius:7px;padding:9px 13px 9px 36px;font-size:14px;color:var(--text);background:var(--white);transition:var(--transition);outline:none;width:100%}
+.art-search-input:focus{border-color:var(--navy);box-shadow:0 0 0 3px rgba(26,58,58,.08)}
+.art-search-icon{position:absolute;left:12px;top:10px;font-size:14px;pointer-events:none;color:var(--text-muted)}
+.art-search-dropdown{position:absolute;top:calc(100% + 2px);left:0;right:0;background:var(--white);border:1px solid var(--border);border-radius:7px;box-shadow:var(--shadow-lg);z-index:50;max-height:220px;overflow-y:auto;display:none}
+.art-search-dropdown.open{display:block}
+.art-search-item{padding:9px 13px;font-size:13.5px;cursor:pointer;display:flex;flex-direction:column;gap:2px;border-bottom:1px solid var(--border);transition:background .12s}
+.art-search-item:last-child{border-bottom:none}
+.art-search-item:hover,.art-search-item.highlighted{background:var(--bg)}
+.art-search-item-name{font-weight:600;color:var(--navy)}
+.art-search-item-meta{font-size:11px;color:var(--text-muted)}
+.art-search-item.disabled-item{opacity:.5;cursor:not-allowed;pointer-events:none}
+.art-search-empty{padding:12px 13px;font-size:13px;color:var(--text-muted);text-align:center}
+.art-select-fallback{display:block;margin-top:2px}
+
+/* ── VENCIMIENTO BADGE ── */
+.venc-ok{background:#dcfce7;color:#166534;display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600}
+.venc-warn{background:#fef3c7;color:#92400e;display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600}
+.venc-crit{background:#fee2e2;color:#991b1b;display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:600}
+
+@keyframes fadeUp{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes scaleIn{from{opacity:0;transform:scale(.93)}to{opacity:1;transform:scale(1)}}
+@keyframes slideLeft{from{opacity:0;transform:translateX(30px)}to{opacity:1;transform:translateX(0)}}
+@keyframes slideDown{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+@media(max-width:768px){
+  :root{--sidebar-w:0px}
+  .sidebar{transform:translateX(-260px);width:260px}
+  .sidebar.open{transform:translateX(0)}
+  .main-content{margin-left:0}
+  .topbar-hamburger{display:flex}
+  .kpi-grid{grid-template-columns:1fr 1fr}
+  .grid-2,.grid-3{grid-template-columns:1fr}
+  .form-grid,.form-grid-3{grid-template-columns:1fr}
+  .page-content{padding:14px}
+  .filters-bar{flex-direction:column;align-items:stretch}
+  .filter-input{width:100%}
+  thead{display:none}
+  tbody tr{display:block;border:1px solid var(--border);border-radius:8px;margin-bottom:10px;padding:10px}
+  tbody td{display:flex;justify-content:space-between;padding:6px 0;border:none;font-size:13px}
+  tbody td::before{content:attr(data-label);font-weight:600;color:var(--text-muted);font-size:11px;text-transform:uppercase}
+  .topbar-actions .topbar-btn span{display:none}
+  .modal{max-width:100%}
+  .modal-footer{flex-direction:column-reverse}
+  .toast-container{bottom:80px;right:12px;left:12px}
+  .toast{max-width:100%}
+  .sidebar-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:199}
+  .sidebar-overlay.open{display:block}
+}
+@media(max-width:480px){
+  .kpi-grid{grid-template-columns:1fr}
+  .quick-grid{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+
+<!-- ===== LOGIN ===== -->
+<div id="login-screen">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="login-logo-icon">🧹</div>
+      <h1>Pañol de Limpieza</h1>
+      <p>Infraestructura · UNSL</p>
+    </div>
+    <div class="login-error" id="login-error"></div>
+    <div class="login-field"><label>Email</label><input type="email" id="login-user" placeholder="tuemail@unsl.edu.ar" autocomplete="username"></div>
+    <div class="login-field"><label>Contraseña</label><input type="password" id="login-pass" placeholder="••••••••" autocomplete="current-password"></div>
+    <button class="login-btn" id="login-btn" onclick="doLogin()"><span id="login-btn-text">Ingresar al Sistema</span></button>
+  </div>
+</div>
+
+<!-- ===== APP ===== -->
+<div id="app">
+  <div class="sidebar-overlay" id="sidebar-overlay" onclick="closeSidebar()"></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-brand">
+        <div class="sidebar-brand-icon">🧹</div>
+        <div class="sidebar-brand-text"><h2>Limpieza</h2><p>Infraestructura · UNSL</p></div>
+      </div>
+    </div>
+    <div class="sidebar-user">
+      <div class="sidebar-user-avatar" id="user-avatar">👤</div>
+      <div class="sidebar-user-info"><p id="user-name">-</p><p id="user-role-label">-</p></div>
+    </div>
+    <nav class="sidebar-nav" id="sidebar-nav"></nav>
+    <div class="sidebar-logout"><button class="logout-btn" onclick="doLogout()"><span>🚪</span> Cerrar Sesión</button></div>
+  </aside>
+  <div class="main-content">
+    <div class="topbar">
+      <button class="topbar-hamburger" onclick="toggleSidebar()">☰</button>
+      <div class="topbar-title"><h2 id="page-title">Dashboard</h2><p id="page-subtitle">Resumen general del sistema</p></div>
+      <div class="topbar-actions" id="topbar-actions"></div>
+    </div>
+    <div class="page-content" id="page-content"></div>
+  </div>
+</div>
+
+<!-- ===== TOASTS ===== -->
+<div class="toast-container" id="toasts"></div>
+
+<!-- ===== MODAL ===== -->
+<div class="modal-overlay" id="modal-overlay" onclick="closeModalIfOverlay(event)">
+  <div class="modal" id="modal-box">
+    <div class="modal-header"><h3 id="modal-title">Modal</h3><button class="modal-close" onclick="closeModal()">✕</button></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-footer" id="modal-footer"></div>
+  </div>
+</div>
+
+<script>
+// ================================================================
+// ESTADO GLOBAL DE LA UI
+// ================================================================
+let currentUser = null;
+let currentPage = null;
+let alertCount  = 0;
+let appData     = { categorias:[], personal:[], proveedores:[], articulos:[] };
+
+const ROLES = {
+  admin:     { label:'Administrador',      emoji:'👑' },
+  encargado: { label:'Encargado de Pañol', emoji:'🔑' },
+  supervisor:{ label:'Supervisor',         emoji:'👁️' },
+  consulta:  { label:'Consulta',           emoji:'🔍' }
+};
+
+const MENU = [
+  { section:'Operaciones', items:[
+    { id:'dashboard',         icon:'📊', label:'Dashboard',            roles:['admin','encargado','supervisor','consulta'] },
+    { id:'movimiento-rapido', icon:'⚡', label:'Movimiento Rápido',    roles:['admin','encargado'] },
+    { id:'catalogo',          icon:'🧴', label:'Catálogo',             roles:['admin','encargado','supervisor','consulta'] },
+    { id:'equipos',           icon:'🧹', label:'Equipos Activos',      roles:['admin','encargado','supervisor'] },
+  ]},
+  { section:'Inventario', items:[
+    { id:'entregas',       icon:'📤', label:'Registrar Retiro',     roles:['admin','encargado'] },
+    { id:'nuevo-prestamo', icon:'📋', label:'Prestar Equipo',       roles:['admin','encargado'] },
+    { id:'devolucion',     icon:'📥', label:'Devolver Equipo',      roles:['admin','encargado'] },
+    { id:'ingreso-stock',  icon:'📨', label:'Ingreso de Insumos',   roles:['admin','encargado'] },
+    { id:'historial',      icon:'📜', label:'Historial',            roles:['admin','encargado','supervisor'] },
+  ]},
+  { section:'Gestión', items:[
+    { id:'alertas',  icon:'🔔', label:'Alertas',  roles:['admin','encargado','supervisor'], badge:true },
+    { id:'reportes', icon:'📈', label:'Reportes', roles:['admin','encargado','supervisor'] },
+  ]},
+  { section:'Administración', items:[
+    { id:'personal',      icon:'👥', label:'Operarios / Personal',  roles:['admin','encargado'] },
+    { id:'categorias',    icon:'🏷️', label:'Categorías',            roles:['admin'] },
+    { id:'proveedores',   icon:'🏭', label:'Proveedores',           roles:['admin','encargado'] },
+    { id:'usuarios',      icon:'🔐', label:'Usuarios del Sistema',  roles:['admin'] },
+    { id:'configuracion', icon:'⚙️', label:'Configuración',         roles:['admin'] },
+    { id:'auditoria',     icon:'🔍', label:'Auditoría',             roles:['admin'] },
+  ]}
+];
+
+// ================================================================
+// AUTH
+// ================================================================
+async function doLogin() {
+  const email    = document.getElementById('login-user').value.trim();
+  const password = document.getElementById('login-pass').value;
+  const btn      = document.getElementById('login-btn');
+  const errEl    = document.getElementById('login-error');
+  if (!email || !password) { showLoginError('Ingresá email y contraseña'); return; }
+  btn.disabled = true;
+  document.getElementById('login-btn-text').innerHTML = '<div class="spinner"></div>';
+  errEl.style.display = 'none';
+  try {
+    const user = await window.doFirebaseLogin(email, password);
+    currentUser = user;
+    initApp();
+  } catch (e) {
+    showLoginError(e.message || 'Error de autenticación');
+  } finally {
+    btn.disabled = false;
+    document.getElementById('login-btn-text').textContent = 'Ingresar al Sistema';
+  }
+}
+function showLoginError(msg) { const el=document.getElementById('login-error'); el.textContent=msg; el.style.display='block'; }
+
+async function doLogout() {
+  if (!confirm('¿Cerrar sesión?')) return;
+  await window.doFirebaseLogout();
+  currentUser = null;
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('login-screen').style.display = 'flex';
+  document.getElementById('login-user').value = '';
+  document.getElementById('login-pass').value = '';
+}
+
+// ================================================================
+// INIT APP
+// ================================================================
+async function initApp() {
+  document.getElementById('login-screen').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+  const info = ROLES[currentUser.rol] || { label:currentUser.rol, emoji:'👤' };
+  document.getElementById('user-name').textContent       = currentUser.nombre || currentUser.username;
+  document.getElementById('user-role-label').textContent = info.label;
+  document.getElementById('user-avatar').textContent     = info.emoji;
+  buildMenu();
+  await loadBaseData();
+  await loadAlertCount();
+  navigateTo('dashboard');
+}
+
+function buildMenu() {
+  const nav = document.getElementById('sidebar-nav');
+  nav.innerHTML = '';
+  MENU.forEach(section => {
+    const items = section.items.filter(i => i.roles.includes(currentUser.rol));
+    if (!items.length) return;
+    const sec = document.createElement('div');
+    sec.className = 'nav-section';
+    sec.textContent = section.section;
+    nav.appendChild(sec);
+    items.forEach(item => {
+      const el = document.createElement('div');
+      el.className = 'nav-item';
+      el.dataset.page = item.id;
+      el.innerHTML = `<span class="nav-icon">${item.icon}</span><span>${item.label}</span>`;
+      if (item.badge) el.innerHTML += `<span class="nav-badge" id="badge-alertas" style="display:none">0</span>`;
+      el.onclick = () => { navigateTo(item.id); closeSidebar(); };
+      nav.appendChild(el);
+    });
+  });
+}
+
+async function loadBaseData() {
+  const [cats, staff, provs] = await Promise.all([
+    window.DB.getCategorias(true),
+    window.DB.getPersonal(true),
+    window.DB.getProveedores(true)
+  ]);
+  appData.categorias  = cats;
+  appData.personal    = staff;
+  appData.proveedores = provs;
+}
+
+async function loadAlertCount() {
+  const alerts = await window.DB.getAlertas(true);
+  alertCount = alerts.length;
+  const b = document.getElementById('badge-alertas');
+  if (b) { b.textContent = alertCount; b.style.display = alertCount > 0 ? 'inline-block' : 'none'; }
+}
+
+// ================================================================
+// NAVEGACIÓN
+// ================================================================
+const PAGE_META = {
+  'dashboard':         { title:'Dashboard',                subtitle:'Resumen en tiempo real' },
+  'movimiento-rapido': { title:'Movimiento Rápido',         subtitle:'Registrá una operación en segundos' },
+  'catalogo':          { title:'Catálogo de Insumos',       subtitle:'Inventario completo de limpieza' },
+  'equipos':           { title:'Equipos Prestados',         subtitle:'Equipos en circulación' },
+  'entregas':          { title:'Registrar Retiro',          subtitle:'Retiro de insumos de limpieza' },
+  'nuevo-prestamo':    { title:'Prestar Equipo',            subtitle:'Préstamo de equipos de limpieza' },
+  'devolucion':        { title:'Devolver Equipo',           subtitle:'Devolución de equipos' },
+  'ingreso-stock':     { title:'Ingreso de Insumos',        subtitle:'Recepción de materiales de limpieza' },
+  'historial':         { title:'Historial',                 subtitle:'Registro completo de operaciones' },
+  'alertas':           { title:'Alertas',                   subtitle:'Notificaciones del sistema' },
+  'reportes':          { title:'Reportes',                  subtitle:'Exportá datos e informes' },
+  'personal':          { title:'Operarios / Personal',      subtitle:'Gestión del personal de limpieza' },
+  'categorias':        { title:'Categorías',                subtitle:'Organización del inventario' },
+  'proveedores':       { title:'Proveedores',               subtitle:'Registro de proveedores de insumos' },
+  'usuarios':          { title:'Usuarios del Sistema',      subtitle:'Accesos y roles' },
+  'configuracion':     { title:'Configuración',             subtitle:'Parámetros del sistema' },
+  'auditoria':         { title:'Auditoría',                 subtitle:'Log de acciones críticas' },
+};
+
+function navigateTo(pageId) {
+  currentPage = pageId;
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === pageId));
+  const m = PAGE_META[pageId] || { title:pageId, subtitle:'' };
+  document.getElementById('page-title').textContent    = m.title;
+  document.getElementById('page-subtitle').textContent = m.subtitle;
+  document.getElementById('page-content').innerHTML    = `<div class="loading-overlay"><div class="spinner spinner-dark"></div><span>Cargando...</span></div>`;
+  document.getElementById('topbar-actions').innerHTML  = '';
+  const pages = {
+    'dashboard':       renderDashboard,
+    'movimiento-rapido':renderMovimientoRapido,
+    'catalogo':        renderCatalogo,
+    'equipos':         renderEquipos,
+    'entregas':        renderEntregas,
+    'nuevo-prestamo':  renderNuevoPrestamo,
+    'devolucion':      renderDevolucion,
+    'ingreso-stock':   renderIngresoStock,
+    'historial':       renderHistorial,
+    'alertas':         renderAlertas,
+    'reportes':        renderReportes,
+    'personal':        renderPersonal,
+    'categorias':      renderCategorias,
+    'proveedores':     renderProveedores,
+    'usuarios':        renderUsuarios,
+    'configuracion':   renderConfiguracion,
+    'auditoria':       renderAuditoria
+  };
+  if (pages[pageId]) pages[pageId]();
+  else showPage('<div class="card"><p>Página no disponible</p></div>');
+}
+
+// ================================================================
+// ARTICLE SEARCH WIDGET
+// ================================================================
+function buildArticleSearch(containerId, articles, onSelect, metaFn) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+
+  let selectOpts = `<option value="">— Seleccioná artículo —</option>`;
+  articles.forEach(a => {
+    const extra = a.tipo === 'consumible' ? ` (Stock: ${a.stock} ${a.unidad||''})` : ` (${a.estado})`;
+    selectOpts += `<option value="${a.id}">${escHtml(a.nombre)}${extra}</option>`;
+  });
+
+  const defaultMetaFn = (a) => {
+    if (a.tipo === 'consumible') return `Stock: ${a.stock} ${a.unidad || ''} · ${escHtml(a.categoria || '')}`;
+    return `${a.estado || ''} · ${escHtml(a.categoria || '')}`;
+  };
+  const getMetaStr = metaFn || defaultMetaFn;
+
+  container.innerHTML = `
+    <div class="art-search-wrap" id="${containerId}-wrap">
+      <span class="art-search-icon">🔍</span>
+      <input type="text" class="art-search-input" id="${containerId}-search" placeholder="Escribí para buscar..." autocomplete="off">
+      <div class="art-search-dropdown" id="${containerId}-dd"></div>
+    </div>
+    <select class="form-control art-select-fallback" id="${containerId}-select" style="margin-top:6px">
+      ${selectOpts}
+    </select>
+    <span class="form-hint">Buscá arriba o seleccioná del desplegable</span>
+  `;
+
+  const searchInput = document.getElementById(`${containerId}-search`);
+  const dropdown    = document.getElementById(`${containerId}-dd`);
+  const selectEl    = document.getElementById(`${containerId}-select`);
+
+  function renderDropdown(filtered) {
+    if (!filtered.length) {
+      dropdown.innerHTML = `<div class="art-search-empty">Sin resultados</div>`;
+    } else {
+      dropdown.innerHTML = filtered.map(a => {
+        const meta = getMetaStr(a);
+        return `<div class="art-search-item" data-id="${a.id}" data-nombre="${escHtml(a.nombre)}">
+          <span class="art-search-item-name">${escHtml(a.nombre)}</span>
+          <span class="art-search-item-meta">${meta}</span>
+        </div>`;
+      }).join('');
+      dropdown.querySelectorAll('.art-search-item').forEach(item => {
+        item.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          selectArticle(item.dataset.id, item.dataset.nombre);
+        });
+      });
+    }
+    dropdown.classList.add('open');
+  }
+
+  function selectArticle(id, nombre) {
+    searchInput.value = nombre;
+    selectEl.value    = id;
+    dropdown.classList.remove('open');
+    selectEl.dispatchEvent(new Event('change'));
+    if (typeof onSelect === 'function') onSelect(id);
+  }
+
+  searchInput.addEventListener('input', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) { dropdown.classList.remove('open'); selectEl.value = ''; return; }
+    const filtered = articles.filter(a =>
+      a.nombre.toLowerCase().includes(q) ||
+      (a.descripcion || '').toLowerCase().includes(q) ||
+      (a.nroPatrimonial || '').toLowerCase().includes(q) ||
+      (a.categoria || '').toLowerCase().includes(q)
+    );
+    renderDropdown(filtered);
+  });
+
+  searchInput.addEventListener('focus', () => {
+    const q = searchInput.value.trim().toLowerCase();
+    if (q) {
+      const filtered = articles.filter(a => a.nombre.toLowerCase().includes(q));
+      renderDropdown(filtered);
+    }
+  });
+
+  searchInput.addEventListener('blur', () => {
+    setTimeout(() => dropdown.classList.remove('open'), 150);
+  });
+
+  selectEl.addEventListener('change', () => {
+    const selId = selectEl.value;
+    if (!selId) { searchInput.value = ''; return; }
+    const art = articles.find(a => a.id === selId);
+    if (art) searchInput.value = art.nombre;
+    if (typeof onSelect === 'function') onSelect(selId);
+  });
+}
+
+function getArticleSearchValue(containerId) {
+  return document.getElementById(`${containerId}-select`)?.value || '';
+}
+
+// ================================================================
+// UTILIDADES UI
+// ================================================================
+function showPage(html) { document.getElementById('page-content').innerHTML = html; }
+function setTopbarActions(html) { document.getElementById('topbar-actions').innerHTML = html; }
+function escHtml(s) { if (!s) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function hasPermission(roles) { return roles.includes(currentUser?.rol); }
+function formatDate(v) {
+  const d = v instanceof Date ? v : new Date(v);
+  if (isNaN(d)) return '—';
+  return d.toLocaleDateString('es-AR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' });
+}
+function formatDateShort(v) {
+  const d = v instanceof Date ? v : new Date(v);
+  if (isNaN(d)) return '—';
+  return d.toLocaleDateString('es-AR', { day:'2-digit', month:'2-digit', year:'numeric' });
+}
+function getFutureDate(days) {
+  const d = new Date(); d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0,10);
+}
+function toast(msg, type='success') {
+  const c = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.innerHTML = `<span>${type==='success'?'✅':type==='error'?'❌':'⚠️'}</span><span>${escHtml(msg)}</span>`;
+  c.appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+function openModal(title, body, buttons = []) {
+  document.getElementById('modal-box').classList.remove('modal-lg');
+  document.getElementById('modal-title').textContent = title;
+  document.getElementById('modal-body').innerHTML = body;
+  const f = document.getElementById('modal-footer');
+  f.innerHTML = '';
+  buttons.forEach(b => {
+    const btn = document.createElement('button');
+    btn.className = `btn ${b.class || ''}`;
+    btn.textContent = b.label;
+    btn.onclick = b.fn;
+    f.appendChild(btn);
+  });
+  document.getElementById('modal-overlay').classList.add('open');
+}
+function closeModal() { document.getElementById('modal-overlay').classList.remove('open'); }
+function closeModalIfOverlay(e) { if (e.target.id === 'modal-overlay') closeModal(); }
+function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); document.getElementById('sidebar-overlay').classList.toggle('open'); }
+function closeSidebar() { document.getElementById('sidebar').classList.remove('open'); document.getElementById('sidebar-overlay').classList.remove('open'); }
+function handleOtro(sel, wrapId) {
+  const wrap = document.getElementById(wrapId);
+  if (wrap) { wrap.classList.toggle('visible', sel.value === '__otro__'); }
+}
+function getStockBadge(stock, min) {
+  if (stock === 0) return `<span class="stock-badge stock-agotado"><span class="stock-dot"></span>AGOTADO (0)</span>`;
+  if (stock <= min) return `<span class="stock-badge stock-crit"><span class="stock-dot"></span>CRÍTICO: ${stock}</span>`;
+  if (stock <= min * 1.5) return `<span class="stock-badge stock-min"><span class="stock-dot"></span>Bajo: ${stock}</span>`;
+  return `<span class="stock-badge stock-ok"><span class="stock-dot"></span>${stock} disponibles</span>`;
+}
+function getVencBadge(fechaStr) {
+  if (!fechaStr) return '—';
+  const fv  = new Date(fechaStr);
+  const hoy = new Date();
+  const diff = Math.ceil((fv - hoy) / 86400000);
+  if (diff < 0)   return `<span class="venc-crit">VENCIDO ${formatDateShort(fv)}</span>`;
+  if (diff <= 30) return `<span class="venc-warn">⚠ ${formatDateShort(fv)} (${diff}d)</span>`;
+  return `<span class="venc-ok">${formatDateShort(fv)}</span>`;
+}
+function buildCsv(data) {
+  if (!data.length) return '';
+  const keys = Object.keys(data[0]);
+  const rows = [keys.join(','), ...data.map(r => keys.map(k => `"${String(r[k]??'').replace(/"/g,'""')}"`).join(','))];
+  return rows.join('\n');
+}
+function downloadCSV(csv, filename) {
+  const a = document.createElement('a');
+  a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent('\uFEFF' + csv);
+  a.download = filename;
+  a.click();
+}
+
+// ================================================================
+// DASHBOARD
+// ================================================================
+async function renderDashboard() {
+  const data = await window.DB.getDashboard();
+  const { kpis, ultimosMovimientos, movimientosPorCategoria } = data;
+
+  const TM = {
+    ingreso:      { l:'Ingreso',   cl:'badge-success', i:'📨' },
+    entrega:      { l:'Retiro',    cl:'badge-info',    i:'📤' },
+    prestamo:     { l:'Préstamo',  cl:'badge-navy',    i:'📋' },
+    devolucion:   { l:'Devolución',cl:'badge-gray',    i:'📥' },
+    cambio_estado:{ l:'Cambio',    cl:'badge-warning', i:'🔄' }
+  };
+
+  const movRows = ultimosMovimientos.map(m => {
+    const t = TM[m.tipo] || { l:m.tipo, cl:'badge-gray', i:'📌' };
+    return `<tr>
+      <td data-label="Fecha">${formatDate(m.fecha)}</td>
+      <td data-label="Tipo"><span class="badge ${t.cl}">${t.i} ${t.l}</span></td>
+      <td data-label="Artículo"><strong>${escHtml(m.articuloNombre)}</strong></td>
+      <td data-label="Operario">${escHtml(m.destinatario || '—')}</td>
+      <td data-label="Cant.">${m.cantidad}</td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="5" class="table-empty">Sin movimientos recientes</td></tr>`;
+
+  const catEntries = Object.entries(movimientosPorCategoria).sort((a,b)=>b[1]-a[1]).slice(0,6);
+  const catRows = catEntries.map(([cat, n]) =>
+    `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+      <span style="font-size:13px;color:var(--text)">${escHtml(cat)}</span>
+      <span class="badge badge-info">${n} mov.</span>
+    </div>`
+  ).join('') || '<p style="color:var(--text-muted);font-size:13px">Sin datos este mes</p>';
+
+  const quickActions = hasPermission(['admin','encargado']) ? `
+    <div class="card" style="margin-bottom:24px">
+      <div class="card-header"><div class="card-title">⚡ Acciones Rápidas</div></div>
+      <div class="quick-grid">
+        <div class="quick-card" onclick="navigateTo('entregas')"><div class="quick-card-icon">📤</div><div class="quick-card-label">Registrar Retiro</div></div>
+        <div class="quick-card" onclick="navigateTo('ingreso-stock')"><div class="quick-card-icon">📨</div><div class="quick-card-label">Ingreso Insumos</div></div>
+        <div class="quick-card" onclick="navigateTo('nuevo-prestamo')"><div class="quick-card-icon">📋</div><div class="quick-card-label">Prestar Equipo</div></div>
+        <div class="quick-card" onclick="navigateTo('devolucion')"><div class="quick-card-icon">📥</div><div class="quick-card-label">Devolver Equipo</div></div>
+        <div class="quick-card" onclick="navigateTo('catalogo')"><div class="quick-card-icon">🧴</div><div class="quick-card-label">Ver Catálogo</div></div>
+        <div class="quick-card" onclick="navigateTo('alertas')"><div class="quick-card-icon">🔔</div><div class="quick-card-label">Ver Alertas</div></div>
+      </div>
+    </div>` : '';
+
+  showPage(`
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-icon">🧴</div>
+        <div class="kpi-value">${kpis.totalArticulos}</div>
+        <div class="kpi-label">Total de Artículos</div>
+      </div>
+      <div class="kpi-card ${kpis.stockCritico > 0 ? 'danger' : 'success'}">
+        <div class="kpi-icon">⚠️</div>
+        <div class="kpi-value">${kpis.stockCritico}</div>
+        <div class="kpi-label">Stock Crítico</div>
+      </div>
+      <div class="kpi-card info">
+        <div class="kpi-icon">🧹</div>
+        <div class="kpi-value">${kpis.equiposPrestados}</div>
+        <div class="kpi-label">Equipos Prestados</div>
+      </div>
+      <div class="kpi-card ${kpis.equiposVencidos > 0 ? 'danger' : ''}">
+        <div class="kpi-icon">📅</div>
+        <div class="kpi-value">${kpis.equiposVencidos}</div>
+        <div class="kpi-label">Préstamos Vencidos</div>
+      </div>
+      <div class="kpi-card ${kpis.alertasPendientes > 0 ? 'warning' : ''}">
+        <div class="kpi-icon">🔔</div>
+        <div class="kpi-value">${kpis.alertasPendientes}</div>
+        <div class="kpi-label">Alertas Pendientes</div>
+      </div>
+      <div class="kpi-card ${kpis.proximosVencer > 0 ? 'warning' : ''}">
+        <div class="kpi-icon">📆</div>
+        <div class="kpi-value">${kpis.proximosVencer}</div>
+        <div class="kpi-label">Vencen en 30 días</div>
+      </div>
+    </div>
+    ${quickActions}
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><div class="card-title">📋 Últimos Movimientos</div></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Fecha</th><th>Tipo</th><th>Artículo</th><th>Operario</th><th>Cant.</th></tr></thead>
+          <tbody>${movRows}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">📊 Actividad por Categoría (mes actual)</div></div>
+        ${catRows}
+      </div>
+    </div>
+  `);
+}
+
+// ================================================================
+// MOVIMIENTO RÁPIDO
+// ================================================================
+async function renderMovimientoRapido() {
+  if (!appData.articulos.length) appData.articulos = await window.DB.getItems();
+  const cons  = appData.articulos.filter(a => a.tipo === 'consumible');
+  const reut  = appData.articulos.filter(a => a.tipo === 'reutilizable' && a.estado === 'disponible');
+  const prests = await window.DB.getPrestamosActivos();
+
+  showPage(`
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('mr-tab-retiro', this)">📤 Retiro de Insumo</button>
+      <button class="tab-btn" onclick="switchTab('mr-tab-ingreso', this)">📨 Ingreso</button>
+      <button class="tab-btn" onclick="switchTab('mr-tab-prestamo', this)">📋 Préstamo</button>
+      <button class="tab-btn" onclick="switchTab('mr-tab-devolucion', this)">📥 Devolución</button>
+    </div>
+
+    <!-- RETIRO -->
+    <div id="mr-tab-retiro" style="max-width:620px;margin:0 auto">
+      <div class="card">
+        <div class="card-header"><div class="card-title">📤 Retiro Rápido de Insumo</div></div>
+        <div class="form-grid">
+          <div class="form-group form-full">
+            <label>Insumo <span class="req">*</span></label>
+            <div id="mr-ret-art-container"></div>
+            <div id="mr-ret-stock" style="margin-top:6px"></div>
+          </div>
+          <div class="form-group">
+            <label>Operario <span class="req">*</span></label>
+            <select class="form-control" id="mr-ret-dest" onchange="handleOtro(this,'mr-ret-otro-wrap')">
+              <option value="">— Seleccioná operario —</option>
+              ${appData.personal.map(p => `<option value="${escHtml(p.nombreCompleto)}">${escHtml(p.nombreCompleto)} — ${escHtml(p.sector)}</option>`).join('')}
+              <option value="__otro__">➕ Otra persona</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Cantidad <span class="req">*</span></label><input type="number" class="form-control" id="mr-ret-cant" min="1" value="1"></div>
+          <div class="otro-field form-full" id="mr-ret-otro-wrap">
+            <label style="font-size:12px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px">Nombre completo <span class="req">*</span></label>
+            <input type="text" class="form-control" id="mr-ret-otro" placeholder="Ej: Nombre Apellido (sector)">
+          </div>
+          <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="mr-ret-obs" rows="2"></textarea></div>
+        </div>
+        <div style="margin-top:18px;display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn btn-gold" id="mr-ret-btn" onclick="submitMRRetiro()">📤 Confirmar Retiro</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- INGRESO -->
+    <div id="mr-tab-ingreso" style="display:none;max-width:620px;margin:0 auto">
+      <div class="card">
+        <div class="card-header"><div class="card-title">📨 Ingreso Rápido de Insumo</div></div>
+        <div class="form-grid">
+          <div class="form-group form-full">
+            <label>Insumo <span class="req">*</span></label>
+            <div id="mr-ing-art-container"></div>
+            <div id="mr-ing-stock" style="margin-top:6px"></div>
+          </div>
+          <div class="form-group"><label>Cantidad <span class="req">*</span></label><input type="number" class="form-control" id="mr-ing-cant" min="1" value="1"></div>
+          <div class="form-group"><label>Proveedor</label>
+            <select class="form-control" id="mr-ing-prov">
+              <option value="">— Sin proveedor —</option>
+              ${appData.proveedores.map(p => `<option value="${escHtml(p.nombre)}">${escHtml(p.nombre)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="mr-ing-obs" rows="2"></textarea></div>
+        </div>
+        <div style="margin-top:18px;display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn btn-primary" id="mr-ing-btn" onclick="submitMRIngreso()">📨 Confirmar Ingreso</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PRESTAMO -->
+    <div id="mr-tab-prestamo" style="display:none;max-width:620px;margin:0 auto">
+      <div class="card">
+        <div class="card-header"><div class="card-title">📋 Préstamo Rápido de Equipo</div></div>
+        <div class="form-grid">
+          <div class="form-group form-full">
+            <label>Equipo disponible <span class="req">*</span></label>
+            <div id="mr-pr-art-container"></div>
+            ${reut.length === 0 ? '<p class="form-hint" style="color:var(--warning)">⚠ No hay equipos disponibles</p>' : ''}
+          </div>
+          <div class="form-group">
+            <label>Operario <span class="req">*</span></label>
+            <select class="form-control" id="mr-pr-dest" onchange="handleOtro(this,'mr-pr-otro-wrap')">
+              <option value="">— Seleccioná operario —</option>
+              ${appData.personal.map(p => `<option value="${escHtml(p.nombreCompleto)}">${escHtml(p.nombreCompleto)} — ${escHtml(p.sector)}</option>`).join('')}
+              <option value="__otro__">➕ Otra persona</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Fecha Devolución</label><input type="date" class="form-control" id="mr-pr-fecha" value="${getFutureDate(3)}"></div>
+          <div class="otro-field form-full" id="mr-pr-otro-wrap">
+            <label style="font-size:12px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px">Nombre <span class="req">*</span></label>
+            <input type="text" class="form-control" id="mr-pr-otro" placeholder="Nombre completo">
+          </div>
+          <div class="form-group form-full"><label>Propósito</label><input type="text" class="form-control" id="mr-pr-prop" placeholder="Ej: Limpieza de baños — Edificio Central"></div>
+        </div>
+        <div style="margin-top:18px;display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn btn-gold" id="mr-pr-btn" onclick="submitMRPrestamo()">📋 Confirmar Préstamo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- DEVOLUCIÓN -->
+    <div id="mr-tab-devolucion" style="display:none;max-width:620px;margin:0 auto">
+      <div class="card">
+        <div class="card-header"><div class="card-title">📥 Devolución Rápida de Equipo</div></div>
+        ${prests.length === 0 ? '<p style="color:var(--text-muted);text-align:center;padding:24px">No hay equipos prestados actualmente</p>' : `
+        <div class="form-grid">
+          <div class="form-group form-full">
+            <label>Equipo a devolver <span class="req">*</span></label>
+            <select class="form-control" id="mr-dev-prestamo">
+              <option value="">— Seleccioná equipo —</option>
+              ${prests.map(p => `<option value="${p.id}">${escHtml(p.articuloNombre)} — ${escHtml(p.destinatario)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group form-full">
+            <label>¿Hay novedad?</label>
+            <div style="display:flex;gap:12px;margin-top:4px">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;text-transform:none;letter-spacing:0;font-weight:normal"><input type="radio" name="mr-dn" value="no" checked onchange="toggleMRNovedad(false)"> Sin novedad</label>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;text-transform:none;letter-spacing:0;font-weight:normal"><input type="radio" name="mr-dn" value="si" onchange="toggleMRNovedad(true)"> Con novedad</label>
+            </div>
+          </div>
+          <div id="mr-novedad-fields" style="display:none;grid-column:1/-1">
+            <div class="form-group"><label>Estado del equipo</label>
+              <select class="form-control" id="mr-dev-estado">
+                <option value="en_reparacion">En reparación</option>
+                <option value="fuera_servicio">Fuera de servicio</option>
+                <option value="extraviado">Extraviado</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="mr-dev-obs" rows="2"></textarea></div>
+        </div>
+        <div style="margin-top:18px;display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn btn-success" id="mr-dev-btn" onclick="submitMRDevolucion()">📥 Confirmar Devolución</button>
+        </div>`}
+      </div>
+    </div>
+  `);
+
+  buildArticleSearch('mr-ret-art-container', cons, (artId) => {
+    const art = cons.find(a => a.id === artId);
+    const el = document.getElementById('mr-ret-stock');
+    if (el && art) el.innerHTML = getStockBadge(art.stock, art.stockMinimo);
+    else if (el) el.innerHTML = '';
+  });
+  buildArticleSearch('mr-ing-art-container', cons, (artId) => {
+    const art = cons.find(a => a.id === artId);
+    const el = document.getElementById('mr-ing-stock');
+    if (el && art) el.innerHTML = getStockBadge(art.stock, art.stockMinimo);
+    else if (el) el.innerHTML = '';
+  });
+  buildArticleSearch('mr-pr-art-container', reut, null, (a) =>
+    `${a.estado || 'disponible'} · ${escHtml(a.categoria || '')}${a.nroPatrimonial ? ' · Pat:' + a.nroPatrimonial : ''}`
+  );
+}
+
+function switchTab(tabId, btnEl) {
+  document.querySelectorAll('[id^="mr-tab-"]').forEach(el => el.style.display = 'none');
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.getElementById(tabId).style.display = 'block';
+  btnEl.classList.add('active');
+}
+function toggleMRNovedad(si) { document.getElementById('mr-novedad-fields').style.display = si ? 'grid' : 'none'; }
+
+async function submitMRRetiro() {
+  const artId = getArticleSearchValue('mr-ret-art-container');
+  const cant  = parseInt(document.getElementById('mr-ret-cant').value);
+  const destSel = document.getElementById('mr-ret-dest').value;
+  const obs   = document.getElementById('mr-ret-obs').value;
+  if (!artId) { toast('Seleccioná un insumo','error'); return; }
+  if (!cant || cant < 1) { toast('Cantidad inválida','error'); return; }
+  let dest = destSel;
+  if (destSel === '__otro__') { const o = document.getElementById('mr-ret-otro').value.trim(); if (!o) { toast('Ingresá el nombre','error'); return; } dest = 'Otro: ' + o; }
+  if (!dest) { toast('Seleccioná el operario','error'); return; }
+  const btn = document.getElementById('mr-ret-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div>';
+  const res = await window.DB.saveMovimiento({ tipo:'entrega', articuloId:artId, destinatario:dest, cantidad:cant, observaciones:obs });
+  btn.disabled = false; btn.textContent = '📤 Confirmar Retiro';
+  if (res.ok) { toast('Retiro registrado','success'); appData.articulos = await window.DB.getItems(); await loadAlertCount(); renderMovimientoRapido(); }
+  else toast(res.error || 'Error','error');
+}
+
+async function submitMRIngreso() {
+  const artId = getArticleSearchValue('mr-ing-art-container');
+  const cant  = parseInt(document.getElementById('mr-ing-cant').value);
+  const prov  = document.getElementById('mr-ing-prov').value;
+  const obs   = document.getElementById('mr-ing-obs').value;
+  if (!artId) { toast('Seleccioná un insumo','error'); return; }
+  if (!cant || cant < 1) { toast('Cantidad inválida','error'); return; }
+  const btn = document.getElementById('mr-ing-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div>';
+  const res = await window.DB.saveMovimiento({ tipo:'ingreso', articuloId:artId, destinatario:'Ingreso de stock', cantidad:cant, proveedor:prov, observaciones:obs });
+  btn.disabled = false; btn.textContent = '📨 Confirmar Ingreso';
+  if (res.ok) { toast('Ingreso registrado','success'); appData.articulos = await window.DB.getItems(); renderMovimientoRapido(); }
+  else toast(res.error || 'Error','error');
+}
+
+async function submitMRPrestamo() {
+  const artId = getArticleSearchValue('mr-pr-art-container');
+  const destSel = document.getElementById('mr-pr-dest').value;
+  const fecha = document.getElementById('mr-pr-fecha').value;
+  const prop  = document.getElementById('mr-pr-prop').value;
+  if (!artId) { toast('Seleccioná un equipo','error'); return; }
+  let dest = destSel;
+  if (destSel === '__otro__') { const o = document.getElementById('mr-pr-otro').value.trim(); if (!o) { toast('Ingresá el nombre','error'); return; } dest = 'Otro: ' + o; }
+  if (!dest) { toast('Seleccioná el operario','error'); return; }
+  const btn = document.getElementById('mr-pr-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div>';
+  const res = await window.DB.saveMovimiento({ tipo:'prestamo', articuloId:artId, destinatario:dest, cantidad:1, fechaDevolucionEsperada:fecha, proposito:prop });
+  btn.disabled = false; btn.textContent = '📋 Confirmar Préstamo';
+  if (res.ok) { toast('Préstamo registrado','success'); appData.articulos = await window.DB.getItems(); renderMovimientoRapido(); }
+  else toast(res.error || 'Error','error');
+}
+
+async function submitMRDevolucion() {
+  const prestamoId = document.getElementById('mr-dev-prestamo')?.value;
+  const novedad    = document.querySelector('input[name="mr-dn"]:checked')?.value === 'si';
+  const obs        = document.getElementById('mr-dev-obs')?.value.trim();
+  const estadoNov  = document.getElementById('mr-dev-estado')?.value;
+  if (!prestamoId) { toast('Seleccioná un equipo','error'); return; }
+  if (novedad && !obs) { toast('Ingresá una observación','error'); return; }
+  const btn = document.getElementById('mr-dev-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div>';
+  const res = await window.DB.registrarDevolucion({ prestamoId, novedad, estadoHerramienta: novedad ? estadoNov : null, observaciones: obs });
+  btn.disabled = false; btn.textContent = '📥 Confirmar Devolución';
+  if (res.ok) { toast('Devolución registrada','success'); appData.articulos = []; renderMovimientoRapido(); }
+  else toast(res.error || 'Error','error');
+}
+
+// ================================================================
+// CATÁLOGO
+// ================================================================
+async function renderCatalogo() {
+  setTopbarActions(hasPermission(['admin','encargado']) ? `<button class="topbar-btn gold" onclick="openModalArticulo()">+ Nuevo Artículo</button>` : '');
+  if (!appData.articulos.length) appData.articulos = await window.DB.getItems();
+  const items = appData.articulos;
+
+  const catOpts = [...new Set(items.map(i => i.categoria).filter(Boolean))].sort().map(c =>
+    `<option value="${escHtml(c)}">${escHtml(c)}</option>`
+  ).join('');
+
+  const renderTabla = (lista) => {
+    if (!lista.length) return `<tr><td colspan="8" class="table-empty">Sin artículos</td></tr>`;
+    return lista.map(a => {
+      const esConsumible = a.tipo === 'consumible';
+      const stockCell = esConsumible ? getStockBadge(a.stock, a.stockMinimo) : `<span class="badge ${a.estado==='disponible'?'badge-success':a.estado==='prestado'?'badge-warning':'badge-danger'}">${a.estado}</span>`;
+      const vencCell  = esConsumible ? getVencBadge(a.fechaVencimiento) : '—';
+      const rowClass  = esConsumible && a.stock <= a.stockMinimo && a.stock > 0 ? 'row-por-vencer' :
+                        esConsumible && a.stock === 0 ? 'row-vencido' : '';
+      const acciones  = hasPermission(['admin','encargado']) ?
+        `<div style="display:flex;gap:4px">
+          <button class="btn btn-outline btn-sm btn-icon" onclick='openModalArticulo(${JSON.stringify(a)})'>✏️</button>
+          <button class="btn btn-danger btn-sm btn-icon" onclick="confirmarEliminarArticulo('${a.id}','${escHtml(a.nombre)}')">🗑️</button>
+        </div>` : '—';
+      return `<tr class="${rowClass}">
+        <td data-label="Nombre"><strong>${escHtml(a.nombre)}</strong></td>
+        <td data-label="Categoría">${escHtml(a.categoria || '—')}</td>
+        <td data-label="Tipo"><span class="badge badge-gray">${a.tipo === 'consumible' ? '🧴 Insumo' : '🧹 Equipo'}</span></td>
+        <td data-label="Stock/Estado">${stockCell}</td>
+        <td data-label="Vencimiento">${vencCell}</td>
+        <td data-label="Unidad">${escHtml(a.unidad || '—')}</td>
+        <td data-label="Ubicación">${escHtml(a.ubicacion || '—')}</td>
+        <td data-label="Acciones">${acciones}</td>
+      </tr>`;
+    }).join('');
+  };
+
+  showPage(`
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchCatTab('cat-todos', this)">🧴 Todos (${items.length})</button>
+      <button class="tab-btn" onclick="switchCatTab('cat-cons', this)">📦 Insumos (${items.filter(i=>i.tipo==='consumible').length})</button>
+      <button class="tab-btn" onclick="switchCatTab('cat-reut', this)">🧹 Equipos (${items.filter(i=>i.tipo==='reutilizable').length})</button>
+    </div>
+    <div class="filters-bar">
+      <input type="text" class="filter-input wide" id="cat-buscar" placeholder="🔍 Buscar artículo..." oninput="filtrarCatalogo()">
+      <select class="filter-input" id="cat-catfil" onchange="filtrarCatalogo()">
+        <option value="">Todas las categorías</option>
+        ${catOpts}
+      </select>
+      <select class="filter-input" id="cat-tipofil" onchange="filtrarCatalogo()">
+        <option value="">Todos los tipos</option>
+        <option value="consumible">Insumos</option>
+        <option value="reutilizable">Equipos</option>
+      </select>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Nombre</th><th>Categoría</th><th>Tipo</th><th>Stock / Estado</th><th>Vencimiento</th><th>Unidad</th><th>Ubicación</th><th>Acciones</th></tr></thead>
+          <tbody id="cat-tbody">${renderTabla(items)}</tbody>
+        </table>
+      </div>
+    </div>
+  `);
+
+  window._catItems = items;
+  window._catRenderTabla = renderTabla;
+}
+
+function switchCatTab(tab, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  window._catActivoTab = tab;
+  filtrarCatalogo();
+}
+
+function filtrarCatalogo() {
+  const q    = (document.getElementById('cat-buscar')?.value || '').toLowerCase();
+  const cat  = document.getElementById('cat-catfil')?.value || '';
+  const tipo = document.getElementById('cat-tipofil')?.value || '';
+  const tab  = window._catActivoTab || 'cat-todos';
+  let items  = window._catItems || [];
+  if (tab === 'cat-cons') items = items.filter(i => i.tipo === 'consumible');
+  if (tab === 'cat-reut') items = items.filter(i => i.tipo === 'reutilizable');
+  if (q)   items = items.filter(i => i.nombre.toLowerCase().includes(q) || (i.categoria||'').toLowerCase().includes(q) || (i.ubicacion||'').toLowerCase().includes(q));
+  if (cat) items = items.filter(i => i.categoria === cat);
+  if (tipo) items = items.filter(i => i.tipo === tipo);
+  const tbody = document.getElementById('cat-tbody');
+  if (tbody && window._catRenderTabla) tbody.innerHTML = window._catRenderTabla(items);
+}
+
+function openModalArticulo(a) {
+  const esNuevo = !a?.id;
+  const esConsumible = !a || a.tipo === 'consumible';
+  const catOpts = appData.categorias.map(c =>
+    `<option value="${c.id}" ${a?.categoriaId===c.id?'selected':''}>${escHtml(c.icono)} ${escHtml(c.nombre)}</option>`
+  ).join('');
+
+  openModal(esNuevo ? 'Nuevo Artículo' : 'Editar Artículo', `
+    <div class="form-grid">
+      <div class="form-group form-full"><label>Nombre <span class="req">*</span></label><input type="text" class="form-control" id="am-nombre" value="${escHtml(a?.nombre||'')}" placeholder="Ej: Detergente concentrado 5L"></div>
+      <div class="form-group"><label>Tipo <span class="req">*</span></label>
+        <select class="form-control" id="am-tipo" onchange="toggleArticuloTipo()" ${a?.id?'disabled':''}>
+          <option value="consumible" ${!a||a.tipo==='consumible'?'selected':''}>🧴 Insumo Consumible</option>
+          <option value="reutilizable" ${a?.tipo==='reutilizable'?'selected':''}>🧹 Equipo Reutilizable</option>
+        </select>
+      </div>
+      <div class="form-group"><label>Categoría</label>
+        <select class="form-control" id="am-cat">
+          <option value="">— Sin categoría —</option>
+          ${catOpts}
+        </select>
+      </div>
+      <div class="form-group"><label>Unidad</label>
+        <select class="form-control" id="am-unidad">
+          ${['unidad','litro','ml','kg','g','bidón','botella','bolsa','rollo','caja','fardo','paquete','par','juego','metro'].map(u =>
+            `<option value="${u}" ${a?.unidad===u?'selected':''}>${u}</option>`
+          ).join('')}
+        </select>
+      </div>
+      <div class="form-group form-full"><label>Ubicación</label><input type="text" class="form-control" id="am-ubic" value="${escHtml(a?.ubicacion||'')}" placeholder="Ej: Depósito L-1 / Estante L-A2"></div>
+
+      <!-- Consumible fields -->
+      <div id="am-consumible-fields" style="${a?.tipo==='reutilizable'?'display:none':'display:contents'}">
+        ${!a?.id ? `<div class="form-group"><label>Stock Inicial</label><input type="number" class="form-control" id="am-stock-ini" min="0" value="0"></div>` : ''}
+        <div class="form-group"><label>Stock Mínimo</label><input type="number" class="form-control" id="am-stock-min" min="0" value="${a?.stockMinimo??0}"></div>
+        <div class="form-group"><label>Stock Máximo</label><input type="number" class="form-control" id="am-stock-max" min="0" value="${a?.stockMaximo??0}"></div>
+        <div class="form-group"><label>Fecha Vencimiento</label><input type="date" class="form-control" id="am-venc" value="${a?.fechaVencimiento||''}"></div>
+      </div>
+
+      <!-- Reutilizable fields -->
+      <div id="am-reutilizable-fields" style="${a?.tipo==='reutilizable'?'display:contents':'display:none'}">
+        ${a?.id ? `<div class="form-group"><label>Estado</label>
+          <select class="form-control" id="am-estado">
+            <option value="disponible" ${a?.estado==='disponible'?'selected':''}>Disponible</option>
+            <option value="en_reparacion" ${a?.estado==='en_reparacion'?'selected':''}>En Reparación</option>
+            <option value="fuera_servicio" ${a?.estado==='fuera_servicio'?'selected':''}>Fuera de Servicio</option>
+          </select></div>` : ''}
+        <div class="form-group"><label>Nro. Patrimonial</label><input type="text" class="form-control" id="am-pat" value="${escHtml(a?.nroPatrimonial||'')}"></div>
+        <div class="form-group"><label>Nro. de Serie</label><input type="text" class="form-control" id="am-serie" value="${escHtml(a?.nroSerie||'')}"></div>
+      </div>
+
+      <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="am-obs" rows="2">${escHtml(a?.observaciones||'')}</textarea></div>
+    </div>
+  `, [
+    { label: esNuevo ? '+ Crear' : '💾 Guardar', class:'btn-gold', fn: async () => {
+      const nombre = document.getElementById('am-nombre').value.trim();
+      if (!nombre) { toast('El nombre es obligatorio','error'); return; }
+      const tipo   = document.getElementById('am-tipo').value;
+      const catId  = document.getElementById('am-cat').value;
+      const catNm  = catId ? appData.categorias.find(c => c.id === catId)?.nombre || '' : '';
+      const payload = {
+        id:              a?.id,
+        nombre,
+        tipo,
+        categoriaId:     catId,
+        categoriaNombre: catNm,
+        categoria:       catNm,
+        unidad:          document.getElementById('am-unidad').value,
+        ubicacion:       document.getElementById('am-ubic').value,
+        observaciones:   document.getElementById('am-obs').value,
+      };
+      if (tipo === 'consumible') {
+        if (!a?.id) payload.stockInicial = Number(document.getElementById('am-stock-ini')?.value ?? 0);
+        payload.stockMinimo = Number(document.getElementById('am-stock-min').value ?? 0);
+        payload.stockMaximo = Number(document.getElementById('am-stock-max').value ?? 0);
+        payload.fechaVencimiento = document.getElementById('am-venc')?.value || null;
+      } else {
+        if (a?.id) payload.estado = document.getElementById('am-estado')?.value || a.estado;
+        payload.nroPatrimonial = document.getElementById('am-pat')?.value || '';
+        payload.nroSerie       = document.getElementById('am-serie')?.value || '';
+      }
+      const res = await window.DB.saveItem(payload);
+      if (res?.error) { toast(res.error,'error'); return; }
+      toast(esNuevo ? 'Artículo creado' : 'Artículo actualizado', 'success');
+      closeModal();
+      appData.articulos = await window.DB.getItems();
+      await loadAlertCount();
+      renderCatalogo();
+    }},
+    { label:'Cancelar', class:'btn-outline', fn: closeModal }
+  ]);
+}
+
+function toggleArticuloTipo() {
+  const tipo = document.getElementById('am-tipo').value;
+  document.getElementById('am-consumible-fields').style.display = tipo === 'consumible' ? 'contents' : 'none';
+  document.getElementById('am-reutilizable-fields').style.display = tipo === 'reutilizable' ? 'contents' : 'none';
+}
+
+async function confirmarEliminarArticulo(id, nombre) {
+  if (!confirm(`¿Dar de baja "${nombre}"?\n\nEl artículo quedará inactivo y no aparecerá en el catálogo.`)) return;
+  await window.DB.softDeleteItem(id, nombre);
+  toast('Artículo dado de baja','success');
+  appData.articulos = await window.DB.getItems();
+  renderCatalogo();
+}
+
+// ================================================================
+// EQUIPOS PRESTADOS (reemplaza "Préstamos Activos" del original)
+// ================================================================
+async function renderEquipos() {
+  const prestamos = await window.DB.getPrestamosActivos();
+  const rows = prestamos.map(p => `<tr class="${p.vencido ? 'row-vencido' : ''}">
+    <td data-label="Equipo"><strong>${escHtml(p.articuloNombre)}</strong></td>
+    <td data-label="Operario">${escHtml(p.destinatario)}</td>
+    <td data-label="Desde">${formatDate(p.fechaInicio)}</td>
+    <td data-label="Dev.Esperada">${p.fechaDevolucionEsperada || '—'}</td>
+    <td data-label="Estado">${p.vencido ? `<span class="badge badge-danger">⚠ ${p.diasTranscurridos}d VENCIDO</span>` : `<span class="badge badge-info">${p.diasTranscurridos}d en uso</span>`}</td>
+    <td data-label="Propósito">${escHtml(p.proposito || '—')}</td>
+    <td data-label="Acciones">${hasPermission(['admin','encargado']) ? `<button class="btn btn-success btn-sm" onclick="openModalDevolucion('${p.id}','${escHtml(p.articuloNombre)}','${escHtml(p.destinatario)}')">📥 Devolver</button>` : ''}</td>
+  </tr>`).join('') || `<tr><td colspan="7" class="table-empty">🎉 No hay equipos prestados actualmente</td></tr>`;
+
+  showPage(`<div class="card">
+    <div class="card-header"><div><div class="card-title">Equipos en Circulación (${prestamos.length})</div><div class="card-subtitle">🔴 Los vencidos se resaltan en rojo</div></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Equipo</th><th>Operario</th><th>Desde</th><th>Dev.Esperada</th><th>Estado</th><th>Propósito</th><th>Acciones</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`);
+}
+
+function openModalDevolucion(prestamoId, artNombre, destinatario) {
+  openModal('Registrar Devolución', `
+    <div class="form-grid">
+      <div class="form-group form-full"><label>Equipo</label><input type="text" class="form-control" value="${artNombre}" disabled></div>
+      <div class="form-group form-full"><label>Operario</label><input type="text" class="form-control" value="${destinatario}" disabled></div>
+      <div class="form-group form-full"><label>¿Hay novedad?</label>
+        <div style="display:flex;gap:12px;margin-top:4px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;text-transform:none;letter-spacing:0;font-weight:normal"><input type="radio" name="dn" value="no" checked onchange="toggleNovedad(false)"> Sin novedad</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;text-transform:none;letter-spacing:0;font-weight:normal"><input type="radio" name="dn" value="si" onchange="toggleNovedad(true)"> Con novedad</label>
+        </div></div>
+      <div id="novedad-fields" style="display:none;grid-column:1/-1">
+        <div class="form-group"><label>Estado del equipo</label>
+          <select class="form-control" id="dn-estado">
+            <option value="en_reparacion">En reparación</option>
+            <option value="fuera_servicio">Fuera de servicio</option>
+            <option value="extraviado">Extraviado</option>
+          </select></div>
+      </div>
+      <div class="form-group form-full"><label>Observaciones <span id="dn-obs-req" style="display:none" class="req">*</span></label>
+        <textarea class="form-control" id="dn-obs" placeholder="Estado del equipo al devolver..."></textarea>
+      </div>
+    </div>`, [
+    { label:'📥 Confirmar Devolución', class:'btn-success', fn: async () => {
+      const novedad = document.querySelector('input[name="dn"]:checked')?.value === 'si';
+      const obs     = document.getElementById('dn-obs').value.trim();
+      if (novedad && !obs) { toast('Ingresá una observación sobre la novedad','error'); return; }
+      const res = await window.DB.registrarDevolucion({ prestamoId, novedad, estadoHerramienta: novedad ? document.getElementById('dn-estado').value : null, observaciones: obs });
+      if (res.ok) { toast('Devolución registrada','success'); closeModal(); appData.articulos = []; renderEquipos(); }
+      else toast(res.error || 'Error','error');
+    }},
+    { label:'Cancelar', class:'btn-outline', fn: closeModal }
+  ]);
+}
+function toggleNovedad(si) {
+  document.getElementById('novedad-fields').style.display = si ? 'grid' : 'none';
+  document.getElementById('dn-obs-req').style.display = si ? 'inline' : 'none';
+}
+
+// ================================================================
+// RETIRO DE INSUMOS (antes "Entregas")
+// ================================================================
+async function renderEntregas() {
+  if (!appData.articulos.length) appData.articulos = await window.DB.getItems();
+  const cons = appData.articulos.filter(a => a.tipo === 'consumible');
+
+  showPage(`<div style="max-width:620px;margin:0 auto"><div class="card">
+    <div class="card-header"><div class="card-title">📤 Registrar Retiro de Insumo</div></div>
+    <div class="form-grid">
+      <div class="form-group form-full">
+        <label>Insumo <span class="req">*</span></label>
+        <div id="ent-art-container"></div>
+        <div id="ent-stock" style="margin-top:6px"></div>
+      </div>
+      <div class="form-group"><label>Operario <span class="req">*</span></label>
+        <select class="form-control" id="ent-dest" onchange="handleOtro(this,'ent-otro-wrap')">
+          <option value="">— Seleccioná operario —</option>
+          ${appData.personal.map(p => `<option value="${escHtml(p.nombreCompleto)}">${escHtml(p.nombreCompleto)} — ${escHtml(p.sector)}</option>`).join('')}
+          <option value="__otro__">➕ Otra persona</option>
+        </select></div>
+      <div class="form-group"><label>Cantidad <span class="req">*</span></label><input type="number" class="form-control" id="ent-cant" min="1" value="1"></div>
+      <div class="otro-field form-full" id="ent-otro-wrap">
+        <label style="font-size:12px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px">Nombre completo <span class="req">*</span></label>
+        <input type="text" class="form-control" id="ent-otro" placeholder="Ej: Nombre Apellido (dependencia)">
+        <span class="form-hint">Quedará registrado como "Otro: [nombre]"</span>
+      </div>
+      <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="ent-obs"></textarea></div>
+    </div>
+    <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="navigateTo('dashboard')">Cancelar</button>
+      <button class="btn btn-gold" id="ent-btn" onclick="submitEntrega()">📤 Confirmar Retiro</button>
+    </div>
+  </div></div>`);
+
+  buildArticleSearch('ent-art-container', cons, (artId) => {
+    const art = cons.find(a => a.id === artId);
+    const el  = document.getElementById('ent-stock');
+    if (el && art) el.innerHTML = getStockBadge(art.stock, art.stockMinimo);
+    else if (el) el.innerHTML = '';
+  });
+}
+
+async function submitEntrega() {
+  const artId   = getArticleSearchValue('ent-art-container');
+  const cant    = parseInt(document.getElementById('ent-cant').value);
+  const destSel = document.getElementById('ent-dest').value;
+  const obs     = document.getElementById('ent-obs').value;
+  if (!artId) { toast('Seleccioná un insumo','error'); return; }
+  if (!cant || cant < 1) { toast('Cantidad inválida','error'); return; }
+  let dest = destSel;
+  if (destSel === '__otro__') { const otro = document.getElementById('ent-otro').value.trim(); if (!otro) { toast('Ingresá el nombre','error'); return; } dest = 'Otro: ' + otro; }
+  if (!dest) { toast('Seleccioná el operario','error'); return; }
+  const btn = document.getElementById('ent-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div> Registrando...';
+  const res = await window.DB.saveMovimiento({ tipo:'entrega', articuloId:artId, destinatario:dest, cantidad:cant, observaciones:obs });
+  btn.disabled = false; btn.textContent = '📤 Confirmar Retiro';
+  if (res.ok) { toast('Retiro registrado','success'); appData.articulos = await window.DB.getItems(); await loadAlertCount(); renderEntregas(); }
+  else toast(res.error || 'Error','error');
+}
+
+// ================================================================
+// PRÉSTAMO DE EQUIPO
+// ================================================================
+async function renderNuevoPrestamo() {
+  if (!appData.articulos.length) appData.articulos = await window.DB.getItems();
+  if (!appData.personal.length)  appData.personal  = await window.DB.getPersonal(true);
+  const reutilizables = appData.articulos.filter(a => a.tipo === 'reutilizable' && a.estado === 'disponible');
+
+  showPage(`<div style="max-width:620px;margin:0 auto"><div class="card">
+    <div class="card-header"><div class="card-title">📋 Prestar Equipo de Limpieza</div></div>
+    <div class="form-grid">
+      <div class="form-group form-full">
+        <label>Equipo disponible <span class="req">*</span></label>
+        <div id="pr-art-container"></div>
+        ${reutilizables.length === 0 ? '<p class="form-hint" style="color:var(--warning)">⚠ No hay equipos disponibles en este momento</p>' : ''}
+      </div>
+      <div class="form-group"><label>Operario <span class="req">*</span></label>
+        <select class="form-control" id="pr-dest" onchange="handleOtro(this,'pr-otro-wrap')">
+          <option value="">— Seleccioná operario —</option>
+          ${appData.personal.map(p => `<option value="${escHtml(p.nombreCompleto)}">${escHtml(p.nombreCompleto)} — ${escHtml(p.sector)}</option>`).join('')}
+          <option value="__otro__">➕ Otra persona</option>
+        </select></div>
+      <div class="form-group"><label>Fecha Devolución Esperada</label><input type="date" class="form-control" id="pr-fecha-dev" value="${getFutureDate(3)}"></div>
+      <div class="otro-field form-full" id="pr-otro-wrap">
+        <label style="font-size:12px;font-weight:500;color:var(--text-muted);text-transform:uppercase;letter-spacing:.4px">Nombre completo <span class="req">*</span></label>
+        <input type="text" class="form-control" id="pr-otro" placeholder="Ej: Nombre Apellido">
+      </div>
+      <div class="form-group form-full"><label>Sector / Área de Uso</label><input type="text" class="form-control" id="pr-proposito" placeholder="Ej: Limpieza de baños — Pabellón A"></div>
+      <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="pr-obs"></textarea></div>
+    </div>
+    <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="navigateTo('dashboard')">Cancelar</button>
+      <button class="btn btn-gold" id="pr-btn" onclick="submitPrestamo()">📋 Confirmar Préstamo</button>
+    </div>
+  </div></div>`);
+
+  buildArticleSearch('pr-art-container', reutilizables, null, (a) =>
+    `${a.estado || 'disponible'} · ${escHtml(a.categoria || '')}${a.nroPatrimonial ? ' · Pat:' + a.nroPatrimonial : ''}`
+  );
+}
+
+async function submitPrestamo() {
+  const artId    = getArticleSearchValue('pr-art-container');
+  const destSel  = document.getElementById('pr-dest').value;
+  const fechaDev = document.getElementById('pr-fecha-dev').value;
+  const proposito = document.getElementById('pr-proposito').value;
+  const obs = document.getElementById('pr-obs').value;
+  if (!artId) { toast('Seleccioná un equipo','error'); return; }
+  let dest = destSel;
+  if (destSel === '__otro__') { const otro = document.getElementById('pr-otro').value.trim(); if (!otro) { toast('Ingresá el nombre','error'); return; } dest = 'Otro: ' + otro; }
+  if (!dest) { toast('Seleccioná el operario','error'); return; }
+  const btn = document.getElementById('pr-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div> Registrando...';
+  const res = await window.DB.saveMovimiento({ tipo:'prestamo', articuloId:artId, destinatario:dest, cantidad:1, fechaDevolucionEsperada:fechaDev, proposito, observaciones:obs });
+  btn.disabled = false; btn.textContent = '📋 Confirmar Préstamo';
+  if (res.ok) { toast('Préstamo registrado','success'); appData.articulos = await window.DB.getItems(); renderNuevoPrestamo(); }
+  else toast(res.error || 'Error','error');
+}
+
+// ================================================================
+// DEVOLUCIÓN DE EQUIPO
+// ================================================================
+async function renderDevolucion() {
+  const prestamos = await window.DB.getPrestamosActivos();
+  showPage(`<div style="max-width:620px;margin:0 auto"><div class="card">
+    <div class="card-header"><div class="card-title">📥 Devolver Equipo de Limpieza</div></div>
+    ${prestamos.length === 0 ? '<p style="color:var(--text-muted);text-align:center;padding:20px">No hay equipos prestados para devolver</p>' : `
+    <div class="form-grid">
+      <div class="form-group form-full"><label>Equipo a devolver <span class="req">*</span></label>
+        <select class="form-control" id="dev-prestamo">
+          <option value="">— Seleccioná equipo —</option>
+          ${prestamos.map(p => `<option value="${p.id}">${escHtml(p.articuloNombre)} — ${escHtml(p.destinatario)} (${formatDate(p.fechaInicio)})</option>`).join('')}
+        </select></div>
+      <div class="form-group form-full"><label>¿Hay alguna novedad?</label>
+        <div style="display:flex;gap:12px;margin-top:4px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;text-transform:none;letter-spacing:0;font-weight:normal"><input type="radio" name="dev-novedad" value="no" checked onchange="toggleNovedadDevolucion(false)"> Sin novedad</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;text-transform:none;letter-spacing:0;font-weight:normal"><input type="radio" name="dev-novedad" value="si" onchange="toggleNovedadDevolucion(true)"> Con novedad</label>
+        </div></div>
+      <div id="dev-novedad-fields" style="display:none;grid-column:1/-1">
+        <div class="form-group"><label>Estado del equipo</label>
+          <select class="form-control" id="dev-estado-novedad">
+            <option value="en_reparacion">En reparación</option>
+            <option value="fuera_servicio">Fuera de servicio</option>
+            <option value="extraviado">Extraviado</option>
+          </select></div>
+      </div>
+      <div class="form-group form-full"><label>Observaciones <span id="dev-obs-req" style="display:none" class="req">*</span></label>
+        <textarea class="form-control" id="dev-obs" placeholder="Estado del equipo al devolver..."></textarea></div>
+    </div>
+    <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="navigateTo('equipos')">Cancelar</button>
+      <button class="btn btn-success" id="dev-btn" onclick="submitDevolucion()">📥 Confirmar Devolución</button>
+    </div>`}
+  </div></div>`);
+}
+function toggleNovedadDevolucion(si) { document.getElementById('dev-novedad-fields').style.display=si?'grid':'none'; document.getElementById('dev-obs-req').style.display=si?'inline':'none'; }
+async function submitDevolucion() {
+  const prestamoId = document.getElementById('dev-prestamo')?.value;
+  const novedad    = document.querySelector('input[name="dev-novedad"]:checked')?.value === 'si';
+  const obs        = document.getElementById('dev-obs')?.value.trim();
+  const estadoNov  = document.getElementById('dev-estado-novedad')?.value;
+  if (!prestamoId) { toast('Seleccioná un equipo','error'); return; }
+  if (novedad && !obs) { toast('Ingresá una observación','error'); return; }
+  const btn = document.getElementById('dev-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div> Registrando...';
+  const res = await window.DB.registrarDevolucion({ prestamoId, novedad, estadoHerramienta: novedad ? estadoNov : null, observaciones: obs });
+  btn.disabled = false; btn.textContent = '📥 Confirmar Devolución';
+  if (res.ok) { toast('Devolución registrada','success'); appData.articulos = []; renderDevolucion(); }
+  else toast(res.error || 'Error','error');
+}
+
+// ================================================================
+// INGRESO DE INSUMOS (antes "Ingreso de Stock")
+// ================================================================
+async function renderIngresoStock() {
+  if (!appData.articulos.length) appData.articulos = await window.DB.getItems();
+  const cons = appData.articulos.filter(a => a.tipo === 'consumible');
+
+  showPage(`<div style="max-width:620px;margin:0 auto"><div class="card">
+    <div class="card-header"><div class="card-title">📨 Ingreso de Insumos de Limpieza</div></div>
+    <div class="form-grid">
+      <div class="form-group form-full">
+        <label>Insumo <span class="req">*</span></label>
+        <div id="is-art-container"></div>
+        <div id="is-stock" style="margin-top:6px"></div>
+      </div>
+      <div class="form-group"><label>Cantidad recibida <span class="req">*</span></label><input type="number" class="form-control" id="is-cant" min="1" value="1"></div>
+      <div class="form-group"><label>Proveedor</label>
+        <select class="form-control" id="is-prov">
+          <option value="">— Sin proveedor —</option>
+          ${appData.proveedores.map(p => `<option value="${escHtml(p.nombre)}">${escHtml(p.nombre)}</option>`).join('')}
+        </select></div>
+      <div class="form-group"><label>Número de Remito</label><input type="text" class="form-control" id="is-remito" placeholder="REM-0042"></div>
+      <div class="form-group form-full"><label>Observaciones</label><textarea class="form-control" id="is-obs"></textarea></div>
+    </div>
+    <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn btn-outline" onclick="navigateTo('dashboard')">Cancelar</button>
+      <button class="btn btn-primary" id="is-btn" onclick="submitIngreso()">📨 Confirmar Ingreso</button>
+    </div>
+  </div></div>`);
+
+  buildArticleSearch('is-art-container', cons, (artId) => {
+    const art = cons.find(a => a.id === artId);
+    const el  = document.getElementById('is-stock');
+    if (el && art) el.innerHTML = getStockBadge(art.stock, art.stockMinimo);
+    else if (el) el.innerHTML = '';
+  });
+}
+
+async function submitIngreso() {
+  const artId  = getArticleSearchValue('is-art-container');
+  const cant   = parseInt(document.getElementById('is-cant').value);
+  const prov   = document.getElementById('is-prov').value;
+  const remito = document.getElementById('is-remito').value;
+  const obs    = document.getElementById('is-obs').value;
+  if (!artId) { toast('Seleccioná un insumo','error'); return; }
+  if (!cant || cant < 1) { toast('Cantidad inválida','error'); return; }
+  const btn = document.getElementById('is-btn'); btn.disabled = true; btn.innerHTML = '<div class="spinner"></div> Registrando...';
+  const res = await window.DB.saveMovimiento({ tipo:'ingreso', articuloId:artId, destinatario:'Ingreso de stock', cantidad:cant, proveedor:prov, remito, observaciones:obs });
+  btn.disabled = false; btn.textContent = '📨 Confirmar Ingreso';
+  if (res.ok) { toast('Ingreso registrado','success'); appData.articulos = await window.DB.getItems(); renderIngresoStock(); }
+  else toast(res.error || 'Error','error');
+}
+
+// ================================================================
+// HISTORIAL
+// ================================================================
+async function renderHistorial() {
+  setTopbarActions(`<button class="topbar-btn" onclick="exportHistorial()">⬇️ <span>Exportar CSV</span></button>`);
+  const movs = await window.DB.getMovimientos({ limite: 200 });
+  const TM = {
+    ingreso:      { l:'Ingreso',   cl:'badge-success', i:'📨' },
+    entrega:      { l:'Retiro',    cl:'badge-info',    i:'📤' },
+    prestamo:     { l:'Préstamo',  cl:'badge-navy',    i:'📋' },
+    devolucion:   { l:'Devolución',cl:'badge-gray',    i:'📥' },
+    cambio_estado:{ l:'Cambio',    cl:'badge-warning', i:'🔄' }
+  };
+  const rows = movs.map(m => {
+    const t = TM[m.tipo] || { l:m.tipo, cl:'badge-gray', i:'📌' };
+    return `<tr>
+      <td data-label="Fecha">${formatDate(m.fecha)}</td>
+      <td data-label="Tipo"><span class="badge ${t.cl}">${t.i} ${t.l}</span></td>
+      <td data-label="Artículo"><strong>${escHtml(m.articuloNombre)}</strong></td>
+      <td data-label="Categoría">${escHtml(m.categoria || '—')}</td>
+      <td data-label="Operario">${escHtml(m.destinatario || '—')}</td>
+      <td data-label="Cantidad">${m.cantidad || '—'}</td>
+      <td data-label="Usuario">${escHtml(m.usuario)}</td>
+      <td data-label="Obs." style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(m.observaciones || '—')}</td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="8" class="table-empty">Sin movimientos</td></tr>`;
+
+  showPage(`
+    <div class="filters-bar">
+      <input type="text" class="filter-input wide" id="h-buscar" placeholder="🔍 Buscar..." oninput="filtrarHistorial()">
+      <select class="filter-input" id="h-tipo" onchange="filtrarHistorial()">
+        <option value="">Todos los tipos</option>
+        <option value="ingreso">Ingreso</option>
+        <option value="entrega">Retiro</option>
+        <option value="prestamo">Préstamo</option>
+        <option value="devolucion">Devolución</option>
+        <option value="cambio_estado">Cambio Estado</option>
+      </select>
+    </div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>Fecha</th><th>Tipo</th><th>Artículo</th><th>Categoría</th><th>Operario</th><th>Cant.</th><th>Usuario</th><th>Observaciones</th></tr></thead>
+      <tbody id="historial-body">${rows}</tbody>
+    </table></div></div>`);
+}
+function filtrarHistorial() {
+  const b = (document.getElementById('h-buscar')?.value || '').toLowerCase();
+  const t = document.getElementById('h-tipo')?.value || '';
+  document.querySelectorAll('#historial-body tr').forEach(tr => {
+    const txt  = tr.textContent.toLowerCase();
+    const tipo = tr.querySelector('.badge')?.textContent || '';
+    tr.style.display = (!b || txt.includes(b)) && (!t || tipo.toLowerCase().includes(t)) ? '' : 'none';
+  });
+}
+async function exportHistorial() {
+  const rep = await window.DB.getReporte('movimientos_periodo');
+  downloadCSV(buildCsv(rep.datos), 'historial_limpieza.csv');
+  toast('CSV descargado','success');
+}
+
+// ================================================================
+// ALERTAS
+// ================================================================
+async function renderAlertas() {
+  setTopbarActions(`<button class="topbar-btn" onclick="marcarTodasLeidas()">✓ Marcar todas leídas</button>`);
+  const alertas = await window.DB.getAlertas(false);
+  const TI = {
+    stock_cero:      { icon:'🚨', label:'STOCK AGOTADO',           cl:'unread' },
+    stock_minimo:    { icon:'⚠️', label:'Stock Mínimo Alcanzado',  cl:'warn-orange' },
+    prestamo_vencido:{ icon:'📅', label:'Préstamo Vencido',        cl:'unread' },
+    vencimiento:     { icon:'📆', label:'Vencimiento Próximo',     cl:'warn-orange' }
+  };
+  const renderList = arr => arr.map(a => {
+    const t = TI[a.tipo] || { icon:'🔔', label:a.tipo, cl:'' };
+    return `<div class="alert-item ${a.leida ? '' : t.cl}" id="alert-${a.id}">
+      <div class="alert-icon">${t.icon}</div>
+      <div class="alert-content">
+        <div class="alert-title">${t.label} — ${escHtml(a.nombre)}</div>
+        <div class="alert-detail">${escHtml(a.detalle)}</div>
+        <div class="alert-date">${formatDate(a.fecha)}</div>
+      </div>
+      ${!a.leida ? `<button class="btn btn-outline btn-sm" onclick="marcarUnaLeida('${a.id}')">Leída</button>` : '<span style="font-size:11px;color:var(--text-light)">Leída</span>'}
+    </div>`;
+  }).join('');
+
+  const noLeidas = alertas.filter(a => !a.leida);
+  const leidas   = alertas.filter(a => a.leida);
+  showPage(`
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-header"><div class="card-title">🔴 Sin leer (${noLeidas.length})</div></div>
+      ${noLeidas.length ? renderList(noLeidas) : '<p style="color:var(--text-muted);text-align:center;padding:20px">🎉 Sin alertas pendientes</p>'}
+    </div>
+    ${leidas.length ? `<div class="card"><div class="card-header"><div class="card-title">Historial de alertas (${leidas.length})</div></div>${renderList(leidas)}</div>` : ''}`);
+}
+async function marcarTodasLeidas() { await window.DB.marcarAlertaLeida(null, true); toast('Todas marcadas como leídas','success'); await loadAlertCount(); renderAlertas(); }
+async function marcarUnaLeida(id) { await window.DB.marcarAlertaLeida(id, false); await loadAlertCount(); document.getElementById('alert-' + id)?.remove(); }
+
+// ================================================================
+// REPORTES — adaptados a limpieza
+// ================================================================
+function renderReportes() {
+  const REPS = [
+    { tipo:'stock_categoria',   icon:'📊', title:'Stock por Categoría',        desc:'Inventario de insumos por categoría' },
+    { tipo:'stock_critico',     icon:'⚠️', title:'Stock Crítico',               desc:'Insumos bajo el stock mínimo' },
+    { tipo:'proximos_vencer',   icon:'📆', title:'Próximos a Vencer (90d)',     desc:'Insumos con vencimiento próximo' },
+    { tipo:'equipos_prestados', icon:'🧹', title:'Equipos Prestados',           desc:'Equipos en circulación' },
+    { tipo:'movimientos_periodo',icon:'📜',title:'Movimientos por Período',     desc:'Todos los movimientos del sistema' },
+    { tipo:'top_articulos',     icon:'📈', title:'Top Insumos Usados',          desc:'Los más retirados por operarios' },
+    { tipo:'sin_movimiento',    icon:'💤', title:'Sin Movimiento (60d)',         desc:'Insumos sin actividad reciente' },
+    { tipo:'consumo_operario',  icon:'👥', title:'Consumo por Operario',        desc:'Insumos retirados por persona' },
+  ];
+  showPage(`<div class="grid-2">${REPS.map(r => `
+    <div class="card">
+      <div style="display:flex;gap:14px;align-items:center">
+        <div style="font-size:28px">${r.icon}</div>
+        <div><div class="card-title">${r.title}</div><div class="card-subtitle">${r.desc}</div></div>
+      </div>
+      <div style="margin-top:14px;display:flex;gap:8px">
+        <button class="btn btn-outline btn-sm" onclick="verReporte('${r.tipo}')">Ver reporte</button>
+        <button class="btn btn-primary btn-sm" onclick="exportarReporte('${r.tipo}')">⬇️ Exportar CSV</button>
+      </div>
+    </div>`).join('')}</div>`);
+}
+
+async function verReporte(tipo) {
+  openModal(tipo.replace(/_/g,' ').toUpperCase(),
+    `<div class="loading-overlay"><div class="spinner spinner-dark"></div> Generando...</div>`,
+    [
+      { label:'⬇️ Exportar CSV', class:'btn-primary', fn: () => exportarReporte(tipo) },
+      { label:'Cerrar', class:'btn-outline', fn: closeModal }
+    ]
+  );
+  const rep = await window.DB.getReporte(tipo);
+  if (!rep.datos.length) {
+    document.getElementById('modal-body').innerHTML = '<p style="color:var(--text-muted);text-align:center;padding:20px">Sin datos para mostrar</p>';
+    return;
+  }
+  document.getElementById('modal-box').classList.add('modal-lg');
+  document.getElementById('modal-body').innerHTML = `<div class="table-wrap"><table>
+    <thead><tr>${rep.headers.map(h => `<th>${escHtml(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rep.datos.map(row =>
+      `<tr>${rep.headers.map(h => {
+        const keys = Object.keys(row);
+        const val  = row[keys[rep.headers.indexOf(h)]] ?? '';
+        return `<td data-label="${escHtml(h)}">${escHtml(String(val))}</td>`;
+      }).join('')}</tr>`
+    ).join('')}</tbody>
+  </table></div>`;
+}
+
+async function exportarReporte(tipo) {
+  const rep = await window.DB.getReporte(tipo);
+  if (!rep.datos.length) { toast('Sin datos para exportar','warning'); return; }
+  downloadCSV(buildCsv(rep.datos), `${tipo}_${new Date().toISOString().slice(0,10)}.csv`);
+  toast('CSV descargado','success');
+}
+
+// ================================================================
+// PERSONAL / OPERARIOS
+// ================================================================
+async function renderPersonal() {
+  setTopbarActions(`<button class="topbar-btn gold" onclick="openModalPersonal()">+ Agregar Operario</button>`);
+  const personal = await window.DB.getPersonal(false);
+  const rows = personal.map(p => `<tr>
+    <td data-label="Nombre"><strong>${escHtml(p.nombreCompleto)}</strong></td>
+    <td data-label="Cargo">${escHtml(p.cargo || '—')}</td>
+    <td data-label="Sector">${escHtml(p.sector || '—')}</td>
+    <td data-label="Teléfono">${escHtml(p.telefono || '—')}</td>
+    <td data-label="Estado"><span class="badge ${p.activo ? 'badge-success' : 'badge-gray'}">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
+    <td data-label="Acciones"><div style="display:flex;gap:4px">
+      <button class="btn btn-outline btn-sm btn-icon" onclick='openModalPersonal(${JSON.stringify(p)})'>✏️</button>
+      <button class="btn btn-danger btn-sm btn-icon" onclick="eliminarPersonal('${p.id}','${escHtml(p.nombreCompleto)}')">🗑️</button>
+    </div></td>
+  </tr>`).join('') || `<tr><td colspan="6" class="table-empty">Sin personal registrado</td></tr>`;
+
+  showPage(`<div class="card">
+    <div class="card-header"><div><div class="card-title">Personal de Limpieza (${personal.length})</div><div class="card-subtitle">Aparecen como destinatarios en retiros y préstamos</div></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Nombre</th><th>Cargo</th><th>Sector</th><th>Teléfono</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`);
+}
+
+function openModalPersonal(p) {
+  const esNuevo = !p?.id;
+  openModal(esNuevo ? 'Agregar Operario' : 'Editar Operario', `
+    <div class="form-grid">
+      <div class="form-group"><label>Nombre <span class="req">*</span></label><input type="text" class="form-control" id="pm-nombre" value="${escHtml(p?.nombre||'')}"></div>
+      <div class="form-group"><label>Apellido <span class="req">*</span></label><input type="text" class="form-control" id="pm-apellido" value="${escHtml(p?.apellido||'')}"></div>
+      <div class="form-group"><label>Cargo</label>
+        <select class="form-control" id="pm-cargo">
+          ${['Operaria de Limpieza','Operario de Limpieza','Supervisora Limpieza','Supervisor Limpieza','Coordinador/a','Otro'].map(c =>
+            `<option value="${c}" ${p?.cargo===c?'selected':''}>${c}</option>`
+          ).join('')}
+        </select>
+      </div>
+      <div class="form-group"><label>Sector</label>
+        <select class="form-control" id="pm-sector">
+          ${['Rectorado','Facultad FCFM','Facultad FICES','Facultad FQBF','Facultad FCH','Campus Central','Biblioteca Central','General'].map(s =>
+            `<option value="${s}" ${p?.sector===s?'selected':''}>${s}</option>`
+          ).join('')}
+        </select>
+      </div>
+      <div class="form-group"><label>Teléfono</label><input type="text" class="form-control" id="pm-tel" value="${escHtml(p?.telefono||'')}"></div>
+      ${!esNuevo ? `<div class="form-group"><label>Estado</label><select class="form-control" id="pm-activo"><option value="true" ${p?.activo?'selected':''}>Activo</option><option value="false" ${!p?.activo?'selected':''}>Inactivo</option></select></div>` : ''}
+    </div>`, [
+    { label: esNuevo ? 'Agregar' : 'Guardar', class:'btn-gold', fn: async () => {
+      const nombre   = document.getElementById('pm-nombre').value.trim();
+      const apellido = document.getElementById('pm-apellido').value.trim();
+      if (!nombre || !apellido) { toast('Nombre y apellido son obligatorios','error'); return; }
+      await window.DB.savePersonal({
+        id:       p?.id,
+        nombre, apellido,
+        cargo:    document.getElementById('pm-cargo').value,
+        sector:   document.getElementById('pm-sector').value,
+        telefono: document.getElementById('pm-tel').value,
+        activo:   !p ? true : document.getElementById('pm-activo').value === 'true'
+      });
+      toast(esNuevo ? 'Operario agregado' : 'Operario actualizado', 'success');
+      closeModal();
+      await loadBaseData();
+      renderPersonal();
+    }},
+    { label:'Cancelar', class:'btn-outline', fn: closeModal }
+  ]);
+}
+
+async function eliminarPersonal(id, nombre) {
+  if (!confirm(`¿Eliminar a "${nombre}" del personal?\n\nEsta acción es permanente.`)) return;
+  await window.DB.deletePersonal(id, nombre);
+  toast('Operario eliminado','success');
+  await loadBaseData();
+  renderPersonal();
+}
+
+// ================================================================
+// CATEGORÍAS
+// ================================================================
+async function renderCategorias() {
+  setTopbarActions(`<button class="topbar-btn gold" onclick="openModalCategoria()">+ Nueva Categoría</button>`);
+  const cats = await window.DB.getCategorias(false);
+  const rows = cats.map(c => `<tr>
+    <td data-label="Ícono">${c.icono}</td>
+    <td data-label="Nombre"><strong>${escHtml(c.nombre)}</strong></td>
+    <td data-label="Descripción">${escHtml(c.descripcion || '—')}</td>
+    <td data-label="Estado"><span class="badge ${c.activo ? 'badge-success' : 'badge-gray'}">${c.activo ? 'Activa' : 'Inactiva'}</span></td>
+    <td data-label="Acciones"><div style="display:flex;gap:4px">
+      <button class="btn btn-outline btn-sm btn-icon" onclick='openModalCategoria(${JSON.stringify(c)})'>✏️</button>
+      <button class="btn btn-danger btn-sm btn-icon" onclick="eliminarCategoria('${c.id}','${escHtml(c.nombre)}')">🗑️</button>
+    </div></td>
+  </tr>`).join('') || `<tr><td colspan="5" class="table-empty">Sin categorías</td></tr>`;
+
+  showPage(`<div class="card">
+    <div class="card-header"><div class="card-title">Categorías (${cats.length})</div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Ícono</th><th>Nombre</th><th>Descripción</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`);
+}
+
+function openModalCategoria(c) {
+  const esNueva = !c?.id;
+  openModal(esNueva ? 'Nueva Categoría' : 'Editar Categoría', `
+    <div class="form-grid">
+      <div class="form-group"><label>Nombre <span class="req">*</span></label><input type="text" class="form-control" id="cm-nombre" value="${escHtml(c?.nombre||'')}"></div>
+      <div class="form-group"><label>Ícono (emoji)</label><input type="text" class="form-control" id="cm-icono" value="${escHtml(c?.icono||'🧹')}" placeholder="🧹"></div>
+      <div class="form-group form-full"><label>Descripción</label><input type="text" class="form-control" id="cm-desc" value="${escHtml(c?.descripcion||'')}"></div>
+      ${!esNueva ? `<div class="form-group"><label>Estado</label><select class="form-control" id="cm-activo"><option value="true" ${c?.activo?'selected':''}>Activa</option><option value="false" ${!c?.activo?'selected':''}>Inactiva</option></select></div>` : ''}
+    </div>`, [
+    { label: esNueva ? 'Crear' : 'Guardar', class:'btn-gold', fn: async () => {
+      const nombre = document.getElementById('cm-nombre').value.trim();
+      if (!nombre) { toast('El nombre es obligatorio','error'); return; }
+      await window.DB.saveCategoria({
+        id:          c?.id,
+        nombre,
+        icono:       document.getElementById('cm-icono').value || '🧹',
+        descripcion: document.getElementById('cm-desc').value,
+        activo:      !c ? true : document.getElementById('cm-activo').value === 'true'
+      });
+      toast(esNueva ? 'Categoría creada' : 'Categoría actualizada', 'success');
+      closeModal();
+      await loadBaseData();
+      renderCategorias();
+    }},
+    { label:'Cancelar', class:'btn-outline', fn: closeModal }
+  ]);
+}
+
+async function eliminarCategoria(id, nombre) {
+  if (!confirm(`¿Eliminar la categoría "${nombre}"?\n\nSolo es posible si no tiene artículos en uso.`)) return;
+  const res = await window.DB.deleteCategoria(id, nombre);
+  if (res.ok) { toast('Categoría eliminada','success'); await loadBaseData(); renderCategorias(); }
+  else toast(res.error,'error');
+}
+
+// ================================================================
+// PROVEEDORES
+// ================================================================
+async function renderProveedores() {
+  setTopbarActions(`<button class="topbar-btn gold" onclick="openModalProveedor()">+ Nuevo Proveedor</button>`);
+  const provs = await window.DB.getProveedores(false);
+  const rows = provs.map(p => `<tr>
+    <td data-label="Nombre"><strong>${escHtml(p.nombre)}</strong></td>
+    <td data-label="CUIT">${escHtml(p.cuit || '—')}</td>
+    <td data-label="Contacto">${escHtml(p.contacto || '—')}</td>
+    <td data-label="Teléfono">${escHtml(p.telefono || '—')}</td>
+    <td data-label="Email">${escHtml(p.email || '—')}</td>
+    <td data-label="Estado"><span class="badge ${p.activo ? 'badge-success' : 'badge-gray'}">${p.activo ? 'Activo' : 'Inactivo'}</span></td>
+    <td data-label="Acciones"><div style="display:flex;gap:4px">
+      <button class="btn btn-outline btn-sm btn-icon" onclick='openModalProveedor(${JSON.stringify(p)})'>✏️</button>
+      <button class="btn btn-danger btn-sm btn-icon" onclick="eliminarProveedor('${p.id}','${escHtml(p.nombre)}')">🗑️</button>
+    </div></td>
+  </tr>`).join('') || `<tr><td colspan="7" class="table-empty">Sin proveedores</td></tr>`;
+
+  showPage(`<div class="card">
+    <div class="card-header"><div class="card-title">Proveedores de Insumos (${provs.length})</div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Nombre</th><th>CUIT</th><th>Contacto</th><th>Teléfono</th><th>Email</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`);
+}
+
+function openModalProveedor(p) {
+  const esNuevo = !p?.id;
+  openModal(esNuevo ? 'Nuevo Proveedor' : 'Editar Proveedor', `
+    <div class="form-grid">
+      <div class="form-group form-full"><label>Nombre <span class="req">*</span></label><input type="text" class="form-control" id="pv-nombre" value="${escHtml(p?.nombre||'')}"></div>
+      <div class="form-group"><label>CUIT</label><input type="text" class="form-control" id="pv-cuit" value="${escHtml(p?.cuit||'')}"></div>
+      <div class="form-group"><label>Contacto</label><input type="text" class="form-control" id="pv-contacto" value="${escHtml(p?.contacto||'')}"></div>
+      <div class="form-group"><label>Teléfono</label><input type="text" class="form-control" id="pv-tel" value="${escHtml(p?.telefono||'')}"></div>
+      <div class="form-group"><label>Email</label><input type="email" class="form-control" id="pv-email" value="${escHtml(p?.email||'')}"></div>
+      ${!esNuevo ? `<div class="form-group"><label>Estado</label><select class="form-control" id="pv-activo"><option value="true" ${p?.activo?'selected':''}>Activo</option><option value="false" ${!p?.activo?'selected':''}>Inactivo</option></select></div>` : ''}
+    </div>`, [
+    { label: esNuevo ? 'Crear' : 'Guardar', class:'btn-gold', fn: async () => {
+      const nombre = document.getElementById('pv-nombre').value.trim();
+      if (!nombre) { toast('El nombre es obligatorio','error'); return; }
+      await window.DB.saveProveedor({
+        id:       p?.id,
+        nombre,
+        cuit:     document.getElementById('pv-cuit').value,
+        contacto: document.getElementById('pv-contacto').value,
+        telefono: document.getElementById('pv-tel').value,
+        email:    document.getElementById('pv-email').value,
+        activo:   !p ? true : document.getElementById('pv-activo').value === 'true'
+      });
+      toast(esNuevo ? 'Proveedor creado' : 'Proveedor actualizado', 'success');
+      closeModal();
+      await loadBaseData();
+      renderProveedores();
+    }},
+    { label:'Cancelar', class:'btn-outline', fn: closeModal }
+  ]);
+}
+
+async function eliminarProveedor(id, nombre) {
+  if (!confirm(`¿Eliminar el proveedor "${nombre}"?`)) return;
+  await window.DB.deleteProveedor(id, nombre);
+  toast('Proveedor eliminado','success');
+  await loadBaseData();
+  renderProveedores();
+}
+
+// ================================================================
+// USUARIOS
+// ================================================================
+async function renderUsuarios() {
+  setTopbarActions(`<button class="topbar-btn gold" onclick="openModalUsuario()">+ Nuevo Usuario</button>`);
+  const usuarios = await window.DB.getUsuarios();
+  const ROLE_LABELS = { admin:'Administrador', encargado:'Encargado de Pañol', supervisor:'Supervisor', consulta:'Consulta' };
+  const rows = usuarios.map(u => `<tr>
+    <td data-label="Nombre">${escHtml(u.nombre || '—')}</td>
+    <td data-label="Email">${escHtml(u.email)}</td>
+    <td data-label="Username">${escHtml(u.username || '—')}</td>
+    <td data-label="Rol"><span class="badge badge-navy">${ROLE_LABELS[u.rol] || u.rol}</span></td>
+    <td data-label="Estado"><span class="badge ${u.activo ? 'badge-success' : 'badge-gray'}">${u.activo ? 'Activo' : 'Inactivo'}</span></td>
+    <td data-label="Acciones"><button class="btn btn-outline btn-sm btn-icon" onclick='openModalUsuario(${JSON.stringify(u)})'>✏️</button></td>
+  </tr>`).join('') || `<tr><td colspan="6" class="table-empty">Sin usuarios</td></tr>`;
+
+  showPage(`<div class="card">
+    <div class="card-header"><div><div class="card-title">Usuarios del Sistema (${usuarios.length})</div><div class="card-subtitle">Roles: admin · encargado · supervisor · consulta</div></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Nombre</th><th>Email</th><th>Username</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`);
+}
+
+function openModalUsuario(u) {
+  const esNuevo = !u?.id;
+  openModal(esNuevo ? 'Nuevo Usuario' : 'Editar Usuario', `
+    <div class="form-grid">
+      <div class="form-group form-full"><label>Nombre completo</label><input type="text" class="form-control" id="um-nombre" value="${escHtml(u?.nombre||'')}"></div>
+      <div class="form-group form-full"><label>Email <span class="req">*</span></label><input type="email" class="form-control" id="um-email" value="${escHtml(u?.email||'')}" ${u?.id?'disabled':''}></div>
+      ${esNuevo ? `<div class="form-group form-full"><label>Contraseña <span class="req">*</span></label><input type="password" class="form-control" id="um-pass" placeholder="Mínimo 6 caracteres"></div>` : ''}
+      <div class="form-group"><label>Rol</label>
+        <select class="form-control" id="um-rol">
+          <option value="admin" ${u?.rol==='admin'?'selected':''}>Administrador</option>
+          <option value="encargado" ${u?.rol==='encargado'?'selected':''}>Encargado de Pañol</option>
+          <option value="supervisor" ${u?.rol==='supervisor'?'selected':''}>Supervisor</option>
+          <option value="consulta" ${u?.rol==='consulta'?'selected':''}>Consulta</option>
+        </select>
+      </div>
+      ${!esNuevo ? `<div class="form-group"><label>Estado</label><select class="form-control" id="um-activo"><option value="true" ${u?.activo?'selected':''}>Activo</option><option value="false" ${!u?.activo?'selected':''}>Inactivo</option></select></div>` : ''}
+    </div>`, [
+    { label: esNuevo ? 'Crear Usuario' : 'Guardar', class:'btn-gold', fn: async () => {
+      const email  = document.getElementById('um-email').value.trim();
+      const nombre = document.getElementById('um-nombre').value.trim();
+      const rol    = document.getElementById('um-rol').value;
+      if (!email) { toast('El email es obligatorio','error'); return; }
+      const payload = { id: u?.id, email, nombre, rol, activo: !u ? true : document.getElementById('um-activo').value === 'true' };
+      if (esNuevo) {
+        const pass = document.getElementById('um-pass').value;
+        if (!pass || pass.length < 6) { toast('La contraseña debe tener al menos 6 caracteres','error'); return; }
+        payload.password = pass;
+      }
+      const res = await window.DB.saveUsuario(payload);
+      if (res.error) { toast(res.error,'error'); return; }
+      toast(res.message || 'Usuario guardado','success');
+      closeModal();
+      renderUsuarios();
+    }},
+    { label:'Cancelar', class:'btn-outline', fn: closeModal }
+  ]);
+}
+
+// ================================================================
+// CONFIGURACIÓN
+// ================================================================
+async function renderConfiguracion() {
+  const cfg = await window.DB.getConfig();
+  showPage(`<div style="max-width:620px;margin:0 auto"><div class="card">
+    <div class="card-header"><div class="card-title">⚙️ Configuración del Sistema</div></div>
+    <div class="form-grid">
+      <div class="form-group form-full"><label>Nombre del Sistema</label><input type="text" class="form-control" id="cfg-nombre" value="${escHtml(cfg.nombreSistema)}"></div>
+      <div class="form-group form-full"><label>Institución / Área</label><input type="text" class="form-control" id="cfg-inst" value="${escHtml(cfg.institucion)}"></div>
+      <div class="form-group form-full"><label>Email para alertas</label><input type="email" class="form-control" id="cfg-email" value="${escHtml(cfg.emailAlertas)}"></div>
+      <div class="form-group"><label>Días aviso vencimiento</label><input type="number" class="form-control" id="cfg-venc" min="1" value="${cfg.diasVencimiento}"></div>
+      <div class="form-group"><label>Días default préstamo</label><input type="number" class="form-control" id="cfg-prest" min="1" value="${cfg.diasPrestamo}"></div>
+    </div>
+    <div style="margin-top:20px;display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn btn-gold" onclick="submitConfig()">💾 Guardar Configuración</button>
+    </div>
+  </div></div>`);
+}
+async function submitConfig() {
+  await window.DB.saveConfig({
+    nombreSistema:   document.getElementById('cfg-nombre').value,
+    institucion:     document.getElementById('cfg-inst').value,
+    emailAlertas:    document.getElementById('cfg-email').value,
+    diasVencimiento: Number(document.getElementById('cfg-venc').value),
+    diasPrestamo:    Number(document.getElementById('cfg-prest').value),
+  });
+  toast('Configuración guardada','success');
+}
+
+// ================================================================
+// AUDITORÍA
+// ================================================================
+async function renderAuditoria() {
+  const logs = await window.DB.getAuditoria();
+  const rows = logs.map(l => `<tr>
+    <td data-label="Fecha">${formatDate(l.fecha)}</td>
+    <td data-label="Acción"><span class="badge badge-navy">${escHtml(l.accion)}</span></td>
+    <td data-label="Detalle" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(l.detalle)}</td>
+    <td data-label="Usuario">${escHtml(l.usuario)}</td>
+  </tr>`).join('') || `<tr><td colspan="4" class="table-empty">Sin registros</td></tr>`;
+
+  showPage(`<div class="card">
+    <div class="card-header"><div class="card-title">🔍 Auditoría del Sistema</div><div class="card-subtitle">Últimas 200 acciones registradas</div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Fecha</th><th>Acción</th><th>Detalle</th><th>Usuario</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+  </div>`);
+}
+
+// ================================================================
+// STARTUP — verificar Firebase disponible antes de renderizar login
+// ================================================================
+(function waitForFirebase() {
+  if (window.firebaseReady) {
+    document.getElementById('login-screen').style.display = 'flex';
+  } else {
+    setTimeout(waitForFirebase, 100);
+  }
+})();
+// (login-screen empieza con display:none en el HTML hasta que Firebase esté listo)
+document.getElementById('login-screen').style.display = 'none';
+</script>
+
+</body>
+</html>
